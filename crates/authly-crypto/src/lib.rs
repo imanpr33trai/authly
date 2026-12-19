@@ -9,9 +9,11 @@
 #![forbid(unsafe_code)]
 
 pub mod password;
+pub mod session_token;
 pub mod token;
 
 pub use password::{
     ARGON2ID_M_COST_KIB, ARGON2ID_P_COST, ARGON2ID_T_COST, Argon2PasswordHasher, PasswordHasher,
 };
+pub use session_token::{SESSION_TOKEN_LEN, generate_session_token, hash_session_token};
 pub use token::{CryptoError, generate_token, secure_compare};
