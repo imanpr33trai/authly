@@ -1,0 +1,228 @@
+# PORTING_ROADMAP.md
+
+## 1. Purpose
+
+This document is the living plan for porting Better Auth functionality
+into Authly. It records the feature inventory, the dependency graph
+discovered from upstream source, and the phase sequence used to deliver
+testable increments.
+
+Rules of this roadmap:
+
+- Statuses reflect verified working behavior in the Rust workspace, not
+  intentions. A type or placeholder is not `implemented`.
+- Every upstream behavior claim cites files inspected at the pinned
+  upstream commit. See section 2.
+- Phases are re-selected dynamically from the dependency graph; the
+  numbering records order of execution, not a rigid queue.
+- Compatibility vocabulary and evidence rules live in
+  [COMPATIBILITY.md](COMPATIBILITY.md); nothing is `verified` until
+  differentially tested.
+
+## 2. Upstream reference
+
+- Repository: `/workspace/projects/better-auth`
+- Pinned commit: `52fab016a7663af0c6f312fa9ecabcb91f57e316`
+  (Better Auth `1.7.30`, checked out 2026-12-19)
+- Source investigations recorded in this document were performed at this
+  commit. Do not change the pin without explicit approval; see
+  [COMPATIBILITY.md](COMPATIBILITY.md) §2.
+
+Key upstream source areas inspected so far:
+
+- `packages/better-auth/src/cookies/index.ts` — cookie names,
+  attributes, signed cookie values.
+- `packages/better-auth/src/api/routes/session.ts` — get-session,
+  list-sessions, revoke-* endpoints, refresh/freshness middleware.
+- `packages/better-auth/src/api/routes/sign-in.ts`,
+  `sign-up.ts` — credential flows and anti-enumeration behavior.
+- `packages/better-auth/src/db/internal-adapter.ts` — session/account
+  creation, token generation call sites.
+- `packages/core/src/db/schema/{user,session,account}.ts` — models.
+- `packages/core/src/utils/id.ts` — ID/token generation.
+- `packages/better-auth/src/utils/password.ts`,
+  `packages/better-auth/src/crypto/password.ts` — password policy and
+  hashing delegation.
+
+## 3. Verified upstream behavior (session and credentials)
+
+Facts below were verified in source at the pinned commit; they drive the
+dependency graph and phase definitions.
+
+### 3.1 Sessions and tokens
+
+- Session token: 32 characters drawn from `a-z A-Z 0-9`
+  (`packages/core/src/utils/id.ts`, `generateId(32)`), CSPRNG-backed
+  (~190 bits of entropy).
+- The database stores the **raw** token; lookups use the raw token
+  (`db/internal-adapter.ts` `createSession`, `api/routes/session.ts`
+  `findSession`). No token hashing exists upstream.
+- Cookie: `better-auth.session_token` (with `__Secure-` prefix when
+  secure), value is the token wrapped in a signed-cookie format
+  (`token.hmac` keyed by the instance secret; format lives in the
+  non-vendored `better-call` dependency), attributes `httpOnly`,
+  `sameSite=lax`, `path=/`, `maxAge=expiresIn` (604800 s default).
+- Defaults (`context/create-context.ts` `sessionConfig`): `expiresIn`
+  604800 s (7 days), `updateAge` 86400 s (1 day), `freshAge` 86400 s
+  (1 day).
+- Creation (`db/internal-adapter.ts` `createSession`): dont-remember
+  sessions expire in 1 day; `ipAddress`/`userAgent` default to empty
+  strings; `createdAt`/`updatedAt` = now.
+- Validation (`api/routes/session.ts`): expired iff
+  `expiresAt < now` — **strict less-than**; a session is valid at the
+  exact expiry instant. On expiry the session row is deleted and the
+  cookie cleared.
+- Refresh: due when `expiresAt - expiresIn + updateAge <= now`
+  (inclusive); refresh resets full expiry (`expiresAt = now + expiresIn`)
+  and re-sets the cookie. Skipped for dont-remember sessions.
+- Freshness: stale iff `now - createdAt >= freshAge` (inclusive at the
+  boundary); based on `createdAt`, so refresh does **not** reset
+  freshness.
+- Revocation: sign-out deletes only the current session;
+  `revoke-session` deletes only if the token belongs to the current user
+  and reports success even for unknown tokens (no enumeration signal).
+
+### 3.2 Credentials (email/password)
+
+- Password hashing: scrypt via `@better-auth/utils/password`
+  (parameters verified through upstream's own backward-compat tests:
+  N=16384, r=16, p=1, dkLen=64, 16 random salt bytes, hex
+  `salt:key` storage format). The vendored package source is not on
+  disk, so treat current-parameter equality as verified-by-test, not
+  read-from-source.
+- Credential storage: `account` row with `providerId="credential"`,
+  `accountId = user.id`, `password` = hash
+  (`packages/core/src/db/schema/account.ts`).
+- Email normalization: lowercased on ingest and before every lookup.
+- Password policy: min 8 / max 128 by default; sign-up enforces both,
+  sign-in only max (legacy short passwords still authenticate).
+- Anti-enumeration: unknown email, missing credential account, and
+  wrong password all return the same 401 `INVALID_EMAIL_OR_PASSWORD`;
+  a dummy hash is computed on the no-account path to equalize timing.
+- Sign-up duplicate email: default 422 `USER_ALREADY_EXISTS…`; with
+  email verification required, an opaque success with a synthetic user
+  is returned instead.
+
+## 4. Feature inventory
+
+Statuses: `not_started`, `researching`, `blocked`, `ready`,
+`in_progress`, `implemented`, `verified`, `deferred`, `not_applicable`.
+"Implemented" requires working behavior plus tests. Upstream feature IDs
+reference [FEATURE_MAPPING.md](FEATURE_MAPPING.md).
+
+| ID | Feature | Upstream source (pinned commit) | Authly target | Dependencies | Security | Tests required | Status | Phase/Issue |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| CORE-006 | Password hashing/verification | `crypto/password.ts`, `utils/password.ts` | `authly-crypto` | none | high | roundtrip, wrong-password, malformed, params, unique salts | `implemented` (Argon2id; intentional divergence from upstream scrypt — see §6) | foundation PR #3 |
+| CORE-002 | User model | `packages/core/src/db/schema/user.ts` | `authly-core` | none | medium | serde shape, roundtrip | `implemented` (camelCase shape; email normalization pending) | foundation PR #3 |
+| CORE-007 | Session creation + persistence | `db/internal-adapter.ts` `createSession` | `authly-core`, `authly-db` | token generation, token-at-rest hashing, clock, session repo | high | creation defaults, dont-remember expiry, hashed lookup | `ready` | Phase 1 |
+| CORE-009 | Session expiration rules | `api/routes/session.ts` expiry check | `authly-core`, `authly-db` | clock | high | strict `<` boundary regression, expired-cleanup | `ready` (current `is_expired` boundary diverges — fix in Phase 1) | Phase 1 |
+| CORE-010 | Session revocation/sign-out semantics | `api/routes/sign-out.ts`, `revoke-*` | `authly-core`, `authly-db` | session repo, ownership check | high | revoke own only, unknown-token success, revoke-all | `ready` | Phase 1 |
+| CORE-011 | Cookie generation/parsing (domain-level) | `cookies/index.ts` | `authly-core` (+ adapters later) | signed-cookie format, config | high | attributes, signed value roundtrip, prefix rules | `blocked` (signed-cookie format lives in non-vendored `better-call`; needs format research or divergence decision) | Phase 4 |
+| CORE-003 | Account model + identity linking | `packages/core/src/db/schema/account.ts`, `internal-adapter.ts` `linkAccount` | `authly-core`, `authly-db` | user model | medium | providerId="credential" semantics, duplicate rules | `ready` | Phase 2 |
+| CORE-004 | Email/password sign-up | `api/routes/sign-up.ts` | `authly-core` service + `authly-api` | account model, password policy, session issuance, email normalization | high | validation order, duplicate modes incl. synthetic-user, error codes | `ready` (after Phase 2) | Phase 2/3 |
+| CORE-005 | Email/password sign-in | `api/routes/sign-in.ts` | `authly-core` service + `authly-api` | account lookup, password verify, session issuance | high | uniform error incl. dummy-hash timing path, max-only policy | `ready` (after Phase 2) | Phase 2/3 |
+| CORE-008 | Current session retrieval | `api/routes/session.ts` `getSession` | `authly-core` + `authly-api` | session validation, refresh policy | medium | null-on-invalid, refresh throttle, cache-control | `blocked` (needs API layer) | Phase 3 |
+| CORE-001 | Auth instance construction/config | `auth/`, `context/create-context.ts` | `authly` facade | most core services | low | config defaults, builder | `not_started` | Phase 3+ |
+| — | Application services layer (use cases over repos) | internal adapters | `authly-core` | Phase 1 services | medium | per service | `ready` | Phase 1+ |
+| — | HTTP API contracts + dispatch | `api/`, better-call | `authly-api` | services, cookie handling | high | route registry, error mapping | `not_started` | Phase 3 |
+| — | Framework adapter (Axum first) | `integrations/` | `authly-axum` | `authly-api` | medium | request/response translation | `not_started` | Phase 3+ |
+| CORE-012 | Email verification | `api/routes/email-verification.ts` | `authly-core`/`db` | token model (HMAC secret-derived), mail hooks | high | token sign/verify, expiry, replay | `not_started` | Phase 5+ |
+| CORE-013 | Password reset | reset routes | `authly-core`/`db` | token lifecycle, session invalidation | high | single-use tokens, invalidation | `not_started` | Phase 5+ |
+| CORE-014 | Password change | change-password routes | `authly-core`/`db` | credential verify, session policy | high | current-password check, dummy hash | `not_started` | Phase 5+ |
+| — | Persistent database adapter (SQLite first) | `adapters/` | `authly-db-*` | repository contracts + conformance suite | high | conformance suite parity with in-memory | `not_started` | Phase 6 |
+| — | OAuth | `oauth2/`, social providers | future crate | account linking, state/nonce | high | full OAuth flow | `deferred` (large; after API layer) | — |
+| — | Rate limiting | rate-limit middleware | `authly-core`/api | request context | high | per-endpoint limits, storage | `not_started` | Phase 7 |
+| — | Plugins (2FA, organization, admin, …) | `plugins/` | `authly-plugin` | stable extension contracts | varies | per plugin | `deferred` | — |
+
+## 5. Dependency graph
+
+Discovered from upstream source (section 3), not assumed:
+
+```text
+Password hashing/verification (DONE, Argon2id)
+        |
+        v
+Password policy (min/max) ----+
+        |                     |
+        v                     v
+Account model (credential) -> Email/password sign-up
+        |                          |
+        |                          v
+        +-------------------> Email/password sign-in
+                                   |
+   Token generation (32-char)      |
+   + token-at-rest hashing         v
+        |                     Session creation/persistence
+        v                          |
+   Session lookup by token hash    v
+        |                     Session validation (strict <) + expiry cleanup
+        |                          |
+        |                          v
+        |                     Refresh policy (updateAge) + freshness (freshAge)
+        |                          |
+        |                          v
+        +--------------------> Cookie transport (signed value) -> HTTP API layer
+                                       |
+                                       v
+                              get-session / sign-out / revoke-* endpoints
+                                       |
+                                       v
+                    Email verification, password reset/change (HMAC tokens)
+                                       |
+                                       v
+                             OAuth, rate limiting, plugins
+```
+
+Authly-specific ordering constraints:
+
+- The HTTP API layer (`authly-api`) is deliberately **after** the domain
+  services: core logic must stay framework-independent, and services are
+  testable without HTTP.
+- Cookie transport is blocked pending research into the signed-cookie
+  value format (it lives in the non-vendored `better-call` dependency);
+  the domain layer is designed so the raw token is available to the
+  transport layer, which can adopt upstream's format or a documented
+  divergence.
+- Token-at-rest hashing is an Authly security decision (upstream stores
+  raw tokens); it changes the lookup contract (`find_by_token_hash`) and
+  therefore must land before any cookie/session-retrieval work.
+
+## 6. Intentional divergences (registered)
+
+| Area | Upstream behavior | Authly behavior | Reason | Security impact | Type |
+| --- | --- | --- | --- | --- | --- |
+| Password hashing | scrypt (N=16384, r=16, p=1, dkLen=64, hex `salt:key`) | Argon2id (m=19 MiB, t=2, p=1), PHC format | `docs/SECURITY.md` §4 mandates a password-designed KDF with Argon2id preference; Argon2id is memory-hard and PHC strings embed parameters for upgrades | Positive: stronger memory hardness; negative: cannot verify hashes produced by a Better Auth instance (acceptable — Authly does not read foreign databases) | intentional, permanent unless evidence says otherwise |
+| Session token at rest | Raw token stored; lookups by raw token | Token hashed (SHA-256) at rest; lookups by token hash; raw token exists only transiently and in the signed cookie | Database read of any kind (dump, SQLi, log leak) must not yield usable session credentials | Positive: at-rest compromise does not enable session replay | intentional, permanent |
+| Cookie name | `better-auth.session_token` | `authly.session_token` (provisional) | Product identity; parity question open | None (name is not a security control) | intentional, revisit on demand |
+
+## 7. Phase plan
+
+Phases produce useful, testable increments; each fits one focused PR and
+leaves the default branch buildable.
+
+| Phase | Name | Outcome | Scope | Non-goals |
+| --- | --- | --- | --- | --- |
+| 1 (current) | Session lifecycle & token security | Domain-level session services with upstream-verified semantics | 32-char token generation; SHA-256 token-at-rest hashing + lookup contract; strict-`<` expiry fix; create/validate/refresh/freshness/revoke services; config (`fresh_age_secs`, remember-me); tests; roadmap + divergence docs | HTTP, cookies, account model, password policy |
+| 2 | Accounts & credential storage | Account model + credential repository behavior | Account domain model, `providerId="credential"` linking rules, in-memory account repo, email normalization helper, password policy (min/max) domain validation | sign-up/sign-in orchestration, HTTP |
+| 3 | Email/password authentication services | Sign-up/sign-in/change-password application services with upstream error contracts | Anti-enumeration dummy-hash path, uniform errors, validation order, synthetic-user duplicate mode | HTTP endpoints, cookies |
+| 4 | API contracts & cookie transport | Framework-neutral API layer + cookie domain utilities | Signed-cookie research/decision, route registry, error mapping | Axum adapter (follows immediately after) |
+| 5 | HTTP adapter + endpoints | Runnable Axum example with get-session/sign-out/revoke-* | Request/response translation, integration tests | OAuth, plugins |
+| 6 | Persistent storage adapter | SQLite adapter passing the shared conformance suite | Migrations, transactions | Other engines |
+| 7 | Email verification / reset / change | Token-based flows with HMAC signing | Verification + reset lifecycle | Mail delivery (interface only) |
+| 8 | Hardening | Rate limiting, audit pass | Per-endpoint limits | Plugins, OAuth |
+
+Dynamic selection rule: at each phase start, refresh statuses from the
+actual code, verify prior phases are merged, check open issues/PRs, and
+pick the highest-value phase whose dependencies are all `implemented`.
+Record blocked/deferred rationale in section 4.
+
+## 8. Phase log
+
+- **Phase 1 — Session lifecycle & token security (in progress).**
+  Selected because: token generation, token-at-rest hashing, and the
+  session lookup contract gate every later session-retrieval and cookie
+  feature; the strict-`<` expiry boundary is a verified upstream
+  behavior the current code gets wrong; all dependencies (clock,
+  session repository, CSPRNG, constant-time compare) are already
+  `implemented`. Blocked features and rationale are recorded in
+  sections 4–5. Issue: (linked when created).
