@@ -114,16 +114,16 @@ reference [FEATURE_MAPPING.md](FEATURE_MAPPING.md).
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | CORE-006 | Password hashing/verification | `crypto/password.ts`, `utils/password.ts` | `authly-crypto` | none | high | roundtrip, wrong-password, malformed, params, unique salts | `implemented` (Argon2id; intentional divergence from upstream scrypt — see §6) | foundation PR #3 |
 | CORE-002 | User model | `packages/core/src/db/schema/user.ts` | `authly-core` | none | medium | serde shape, roundtrip | `implemented` (camelCase shape; email normalization pending) | foundation PR #3 |
-| CORE-007 | Session creation + persistence | `db/internal-adapter.ts` `createSession` | `authly-core`, `authly-db` | token generation, token-at-rest hashing, clock, session repo | high | creation defaults, dont-remember expiry, hashed lookup | `ready` | Phase 1 |
-| CORE-009 | Session expiration rules | `api/routes/session.ts` expiry check | `authly-core`, `authly-db` | clock | high | strict `<` boundary regression, expired-cleanup | `ready` (current `is_expired` boundary diverges — fix in Phase 1) | Phase 1 |
-| CORE-010 | Session revocation/sign-out semantics | `api/routes/sign-out.ts`, `revoke-*` | `authly-core`, `authly-db` | session repo, ownership check | high | revoke own only, unknown-token success, revoke-all | `ready` | Phase 1 |
+| CORE-007 | Session creation + persistence | `db/internal-adapter.ts` `createSession` | `authly-core`, `authly-db` | token generation, token-at-rest hashing, clock, session repo | high | creation defaults, dont-remember expiry, hashed lookup | `implemented` | Phase 1, #4 |
+| CORE-009 | Session expiration rules | `api/routes/session.ts` expiry check | `authly-core`, `authly-db` | clock | high | strict `<` boundary regression, expired-cleanup | `implemented` (strict `<` boundary fixed with regression test) | Phase 1, #4 |
+| CORE-010 | Session revocation/sign-out semantics | `api/routes/sign-out.ts`, `revoke-*` | `authly-core`, `authly-db` | session repo, ownership check | high | revoke own only, unknown-token success, revoke-all | `implemented` (domain service; HTTP surface later) | Phase 1, #4 |
 | CORE-011 | Cookie generation/parsing (domain-level) | `cookies/index.ts` | `authly-core` (+ adapters later) | signed-cookie format, config | high | attributes, signed value roundtrip, prefix rules | `blocked` (signed-cookie format lives in non-vendored `better-call`; needs format research or divergence decision) | Phase 4 |
 | CORE-003 | Account model + identity linking | `packages/core/src/db/schema/account.ts`, `internal-adapter.ts` `linkAccount` | `authly-core`, `authly-db` | user model | medium | providerId="credential" semantics, duplicate rules | `ready` | Phase 2 |
 | CORE-004 | Email/password sign-up | `api/routes/sign-up.ts` | `authly-core` service + `authly-api` | account model, password policy, session issuance, email normalization | high | validation order, duplicate modes incl. synthetic-user, error codes | `ready` (after Phase 2) | Phase 2/3 |
 | CORE-005 | Email/password sign-in | `api/routes/sign-in.ts` | `authly-core` service + `authly-api` | account lookup, password verify, session issuance | high | uniform error incl. dummy-hash timing path, max-only policy | `ready` (after Phase 2) | Phase 2/3 |
 | CORE-008 | Current session retrieval | `api/routes/session.ts` `getSession` | `authly-core` + `authly-api` | session validation, refresh policy | medium | null-on-invalid, refresh throttle, cache-control | `blocked` (needs API layer) | Phase 3 |
 | CORE-001 | Auth instance construction/config | `auth/`, `context/create-context.ts` | `authly` facade | most core services | low | config defaults, builder | `not_started` | Phase 3+ |
-| — | Application services layer (use cases over repos) | internal adapters | `authly-core` | Phase 1 services | medium | per service | `ready` | Phase 1+ |
+| — | Application services layer (use cases over repos) | internal adapters | `authly-core` | Phase 1 services | medium | per service | `in_progress` (SessionService done; credential services in Phase 2/3) | Phase 1+ |
 | — | HTTP API contracts + dispatch | `api/`, better-call | `authly-api` | services, cookie handling | high | route registry, error mapping | `not_started` | Phase 3 |
 | — | Framework adapter (Axum first) | `integrations/` | `authly-axum` | `authly-api` | medium | request/response translation | `not_started` | Phase 3+ |
 | CORE-012 | Email verification | `api/routes/email-verification.ts` | `authly-core`/`db` | token model (HMAC secret-derived), mail hooks | high | token sign/verify, expiry, replay | `not_started` | Phase 5+ |
@@ -218,11 +218,21 @@ Record blocked/deferred rationale in section 4.
 
 ## 8. Phase log
 
-- **Phase 1 — Session lifecycle & token security (in progress).**
-  Selected because: token generation, token-at-rest hashing, and the
+- **Phase 1 — Session lifecycle & token security (implemented, awaiting
+  review).** Issue #4. Delivered: upstream-format session token
+  generation (32 × `a-zA-Z0-9`, rejection-sampled), SHA-256 token-at-rest
+  hashing with `find_by_token_hash` lookup contract (COMPAT-002), strict-`<`
+  expiry boundary fix with regression test, `SessionService` with
+  create/validate/refresh-due/freshness/revoke/revoke-all semantics
+  verified against upstream source, `fresh_age_secs` config, in-memory
+  adapter support (`Arc`-shared state, `update`), and divergence register
+  entries. Deferred to later phases: HTTP surface (Phase 3–5), cookie
+  transport (Phase 4), refresh-side dont-remember detection via cookie
+  (transport concern).
+- Selected because: token generation, token-at-rest hashing, and the
   session lookup contract gate every later session-retrieval and cookie
   feature; the strict-`<` expiry boundary is a verified upstream
-  behavior the current code gets wrong; all dependencies (clock,
-  session repository, CSPRNG, constant-time compare) are already
+  behavior the previous code got wrong; all dependencies (clock,
+  session repository, CSPRNG, constant-time compare) were already
   `implemented`. Blocked features and rationale are recorded in
-  sections 4–5. Issue: (linked when created).
+  sections 4–5.

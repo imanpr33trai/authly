@@ -137,27 +137,31 @@ credential
 verification,  
 tests
 
-CORE-006 Password hashing and Password `auth-crypto` P0 Not started
-verification utilities and  
-configuration
+CORE-006 Password hashing and Password `authly-crypto` P0 Intentional
+verification utilities and   divergence
+configuration (Argon2id vs
+upstream scrypt;
+COMPAT-001)
 
-CORE-007 Session creation Session `auth-core`, P0 Not started
-service, `auth-db`,  
-persistence, `auth-api`  
-cookies
+CORE-007 Session creation Session `authly-core`, P0 Implemented
+service, `authly-db`   (domain
+persistence,   service; HTTP
+cookies   layer pending)
 
 CORE-008 Current session retrieval Session lookup `auth-core`, P0 Not started
 and request `auth-api`  
 context
 
-CORE-009 Session expiration Expiration `auth-core`, P0 Not started
-rules and `auth-db`  
-cleanup  
-behavior
+CORE-009 Session expiration Expiration `authly-core`, P0 Implemented
+rules and `authly-db`   (strict `<`
+cleanup   boundary,
+behavior   verified against
+   upstream source)
 
-CORE-010 Session revocation/signout Signout and `auth-core`, P0 Not started
-revoke `auth-db`  
-operations
+CORE-010 Session revocation/signout Signout and `authly-core`, P0 Implemented
+revoke `authly-db`   (domain
+operations   service; HTTP
+   layer pending)
 
 CORE-011 Cookie generation and Cookie `auth-api`, P0 Not started
 parsing utilities and framework  

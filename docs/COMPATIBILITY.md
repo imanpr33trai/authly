@@ -455,13 +455,25 @@ behavior behavior impact
 
 ---
 
-COMPAT-001 Example To be To be Pending Pending Open
-only verified verified investigation
+COMPAT-001 Password scrypt (N=16384, Argon2id `docs/SECURITY.md` §4 Stronger Open Verified at
+hashing r=16, p=1, (m=19 MiB, mandates a memory- source level; `implemented`
+dkLen=64, hex t=2, p=1, PHC password- designed KDF; no differential
+`salt:key`) format) designed KDF; PHC strings tests yet
+embed parameters for upgrades
 
----
+COMPAT-002 Session token Raw token stored; SHA-256 hash at A database Positive Closed, `implemented` (domain
+storage at rest lookups by raw token rest; lookups by compromise (session layer, Phase 1);
+token hash; raw must not enable differential
+token only in session replay tests pending
+signed cookie
 
-Do not leave example rows in the production register. Replace them with
-verified findings or remove them.
+COMPAT-003 Session cookie `better-auth.session_token` `authly.session_token` Product identity; None (name is Open, provisional; to
+name (with `__Secure-` (provisional) parity question not a security be revisited with cookie
+prefix when secure) open control) transport (Phase 4)
+
+-----------------------------------------------------------------------
+
+The example-only row was removed once real entries replaced it.
 
 ## 15. Relationship to Other Project Documents
 
