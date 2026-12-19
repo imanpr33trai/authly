@@ -9,12 +9,16 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+# Token generation and at-rest hashing (leaf crate; no cycle, no
+# framework or storage deps — see docs/ARCHITECTURE.md §4.4).
+authly-crypto = { path = "../authly-crypto", version = "0.1.0" }
 serde.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 serde_json = "1"
+tokio = { version = "1", features = ["rt", "macros"] }
 
 [lints]
 workspace = true

@@ -35,11 +35,13 @@ pub struct Session {
 impl Session {
     /// Returns `true` if the session is expired at `now_unix` seconds.
     ///
-    /// The boundary is inclusive: a session whose `expires_at` equals the
-    /// current time is treated as expired.
+    /// The boundary is strict: expired iff `expires_at < now`, matching
+    /// upstream Better Auth (`api/routes/session.ts`: `session.session
+    /// .expiresAt < new Date()`). A session is therefore still valid at
+    /// the exact expiry instant.
     #[must_use]
     pub fn is_expired(&self, now_unix: i64) -> bool {
-        self.expires_at <= now_unix
+        self.expires_at < now_unix
     }
 }
 
@@ -62,9 +64,12 @@ mod tests {
     }
 
     #[test]
-    fn session_is_expired_at_and_after_expiry() {
-        assert!(session_with_expiry(1_500).is_expired(1_500));
-        assert!(session_with_expiry(1_500).is_expired(1_501));
+    fn session_is_valid_at_exact_expiry_instant_and_expired_after() {
+        // Regression: upstream checks `expiresAt < now` (strict), so the
+        // session must still be valid when now == expires_at.
+        let session = session_with_expiry(1_500);
+        assert!(!session.is_expired(1_500), "valid at exact expiry instant");
+        assert!(session.is_expired(1_501), "expired one second later");
     }
 
     #[test]

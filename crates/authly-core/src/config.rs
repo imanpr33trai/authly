@@ -13,6 +13,14 @@ pub struct SessionConfig {
     /// Provisional default of 1 day, matching Better Auth's documented
     /// `session.updateAge` default; upstream parity is not yet verified.
     pub refresh_interval_secs: i64,
+    /// Freshness window in seconds.
+    ///
+    /// A session becomes stale once `now - created_at >= fresh_age_secs`
+    /// (inclusive at the boundary), matching Better Auth's
+    /// `session.freshAge` default of 1 day
+    /// (`context/create-context.ts`). `0` would disable freshness
+    /// checks upstream; treat negative values as invalid configuration.
+    pub fresh_age_secs: i64,
 }
 
 impl Default for SessionConfig {
@@ -20,6 +28,7 @@ impl Default for SessionConfig {
         Self {
             expires_in_secs: 7 * 24 * 60 * 60,
             refresh_interval_secs: 24 * 60 * 60,
+            fresh_age_secs: 24 * 60 * 60,
         }
     }
 }
