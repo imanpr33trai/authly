@@ -1,0 +1,69 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/authly-core",
+    "crates/authly-crypto",
+    "crates/authly-db",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/imanpr33trai/authly"
+authors = ["Authly contributors"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+
+[workspace.dependencies]
+# Serialization at defined boundaries (serde derive).
+serde = { version = "1.0.230", features = ["derive"] }
+# Typed error definitions (project standard per CLAUDE.md).
+thiserror = "2.0.21"
+# Widely deployed typed identifiers for user/session IDs (v4 random UUIDs).
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+# Argon2id password hashing (RustCrypto; OWASP-recommended algorithm).
+argon2 = { version = "0.6.0", default-features = false, features = [
+    "alloc",
+    "password-hash",
+    "getrandom",
+] }
+# OS cryptographically secure randomness for token generation.
+getrandom = "0.4.4"
+# Standard base64 encoding for token wire format.
+base64 = "0.23.1"
+# Constant-time comparison for secret material.
+subtle = { version = "2.6.1", default-features = false }
+
+[package]
+name = "authly"
+description = "Rust authentication framework inspired by Better Auth (facade crate)"
+readme = "README.md"
+rust-version.workspace = true
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+authly-core = { path = "crates/authly-core", version = "0.1.0" }
+authly-crypto = { path = "crates/authly-crypto", version = "0.1.0" }
+authly-db = { path = "crates/authly-db", version = "0.1.0" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }
+
+[lints]
+workspace = true
+
+[profile.release]
+lto = "thin"
