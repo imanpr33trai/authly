@@ -1,0 +1,7 @@
+# Rust / Cargo
+/target
+**/*.rs.bk
+
+# Local environment files; never commit secrets.
+.env
+.env.*

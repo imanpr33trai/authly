@@ -1,0 +1,18 @@
+[package]
+name = "authly-db"
+description = "Storage contracts and adapters for Authly; ships an in-memory implementation for tests and development"
+rust-version.workspace = true
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+authly-core = { path = "../authly-core", version = "0.1.0" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }
+
+[lints]
+workspace = true

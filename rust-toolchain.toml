@@ -1,0 +1,4 @@
+# Authly uses the stable toolchain. The MSRV is declared per-crate as
+# `rust-version` in Cargo.toml (currently 1.85, required by edition 2024).
+[toolchain]
+channel = "stable"
