@@ -6,6 +6,8 @@
 //! tests and development; no SQL driver is included by design.
 #![forbid(unsafe_code)]
 
+pub mod account_memory;
 pub mod memory;
 
+pub use account_memory::InMemoryAccountRepository;
 pub use memory::{InMemorySessionRepository, InMemoryUserRepository};
