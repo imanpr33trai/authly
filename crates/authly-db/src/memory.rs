@@ -9,6 +9,8 @@ use std::sync::RwLock;
 
 use authly_core::error::AuthlyError;
 use authly_core::ids::{SessionId, UserId};
+use std::sync::Arc;
+
 use authly_core::repository::{SessionRepository, UserRepository};
 use authly_core::session::Session;
 use authly_core::user::User;
@@ -16,11 +18,13 @@ use authly_core::user::User;
 /// In-memory [`UserRepository`].
 ///
 /// Maintains a secondary email index so `find_by_email` is exact and
-/// consistent with the primary store.
-#[derive(Debug, Default)]
+/// consistent with the primary store. Cheap to clone: clones share the
+/// same backing state, matching how adapters are shared across server
+/// tasks.
+#[derive(Debug, Default, Clone)]
 pub struct InMemoryUserRepository {
-    users: RwLock<HashMap<UserId, User>>,
-    emails: RwLock<HashMap<String, UserId>>,
+    users: Arc<RwLock<HashMap<UserId, User>>>,
+    emails: Arc<RwLock<HashMap<String, UserId>>>,
 }
 
 impl InMemoryUserRepository {
@@ -89,10 +93,12 @@ impl UserRepository for InMemoryUserRepository {
 }
 
 /// In-memory [`SessionRepository`].
-#[derive(Debug, Default)]
+///
+/// Cheap to clone: clones share the same backing state.
+#[derive(Debug, Default, Clone)]
 pub struct InMemorySessionRepository {
-    sessions: RwLock<HashMap<SessionId, Session>>,
-    by_user: RwLock<HashMap<UserId, Vec<SessionId>>>,
+    sessions: Arc<RwLock<HashMap<SessionId, Session>>>,
+    by_user: Arc<RwLock<HashMap<UserId, Vec<SessionId>>>>,
 }
 
 impl InMemorySessionRepository {
@@ -121,6 +127,27 @@ impl SessionRepository for InMemorySessionRepository {
 
     async fn find_by_id(&self, id: SessionId) -> Result<Option<Session>, AuthlyError> {
         Ok(self.sessions.read().map_err(poisoned)?.get(&id).cloned())
+    }
+
+    async fn find_by_token_hash(&self, token_hash: &str) -> Result<Option<Session>, AuthlyError> {
+        // Linear scan is fine for the in-memory test/dev adapter; real
+        // adapters should index the token-hash column.
+        let sessions = self.sessions.read().map_err(poisoned)?;
+        Ok(sessions
+            .values()
+            .find(|session| session.token_hash == token_hash)
+            .cloned())
+    }
+
+    async fn update(&self, session: &Session) -> Result<(), AuthlyError> {
+        let mut sessions = self.sessions.write().map_err(poisoned)?;
+        // Insert only when the key already exists to preserve NotFound
+        // semantics without resurrecting deleted rows.
+        if !sessions.contains_key(&session.id) {
+            return Err(AuthlyError::NotFound);
+        }
+        sessions.insert(session.id, session.clone());
+        Ok(())
     }
 
     async fn find_by_user_id(&self, user_id: UserId) -> Result<Vec<Session>, AuthlyError> {
@@ -340,5 +367,38 @@ mod tests {
             repo.delete(SessionId::generate()).await,
             Err(AuthlyError::NotFound)
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn find_by_token_hash_hits_exact_match_only() {
+        let repo = InMemorySessionRepository::new();
+        let mut s = session(SessionId::generate(), UserId::generate());
+        s.token_hash = "abc123".to_owned();
+        repo.create(&s).await.unwrap();
+        let other = session(SessionId::generate(), UserId::generate());
+        repo.create(&other).await.unwrap();
+
+        assert_eq!(
+            repo.find_by_token_hash("abc123").await.unwrap().unwrap().id,
+            s.id
+        );
+        assert_eq!(repo.find_by_token_hash("nope").await.unwrap(), None);
+        // Exact match: no prefix or substring matching.
+        assert_eq!(repo.find_by_token_hash("abc").await.unwrap(), None);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn session_update_persists_changes_and_reports_missing() {
+        let repo = InMemorySessionRepository::new();
+        let mut s = session(SessionId::generate(), UserId::generate());
+        repo.create(&s).await.unwrap();
+        s.expires_at = 9_999;
+        s.token_hash = "rotated".to_owned();
+        repo.update(&s).await.unwrap();
+        assert_eq!(repo.find_by_id(s.id).await.unwrap().unwrap(), s);
+
+        let mut ghost = session(SessionId::generate(), UserId::generate());
+        ghost.id = SessionId::generate();
+        assert_eq!(repo.update(&ghost).await, Err(AuthlyError::NotFound));
     }
 }

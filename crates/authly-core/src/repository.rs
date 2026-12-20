@@ -82,6 +82,29 @@ pub trait SessionRepository: Send + Sync {
         id: SessionId,
     ) -> impl Future<Output = Result<Option<Session>, AuthlyError>> + Send;
 
+    /// Looks up a session by the hash of its token.
+    ///
+    /// Authly stores only token hashes at rest (an intentional divergence
+    /// from upstream, which stores raw tokens); this is the lookup used by
+    /// session validation from a presented cookie token.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthlyError::Store`] on backend failure.
+    fn find_by_token_hash(
+        &self,
+        token_hash: &str,
+    ) -> impl Future<Output = Result<Option<Session>, AuthlyError>> + Send;
+
+    /// Persists changes to an existing session record (matched by ID),
+    /// e.g. after refreshing its expiry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthlyError::NotFound`] if the session does not exist and
+    /// [`AuthlyError::Store`] on backend failure.
+    fn update(&self, session: &Session) -> impl Future<Output = Result<(), AuthlyError>> + Send;
+
     /// Lists all sessions belonging to a user.
     ///
     /// # Errors

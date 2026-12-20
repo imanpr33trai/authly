@@ -1,25 +1,26 @@
-//! Basic usage: register a user, verify a password, and create a session
-//! with the in-memory adapters.
+//! Basic usage: register a user, verify a password, and run a session
+//! through its lifecycle with the in-memory adapters.
 //!
 //! Run with: `cargo run --example basic_auth`
 
 use std::error::Error;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use authly::core::clock::SystemClock;
 use authly::core::config::AuthConfig;
-use authly::core::repository::{SessionRepository, UserRepository};
-use authly::core::session::Session;
+use authly::core::repository::UserRepository;
+use authly::core::session_service::{SessionContext, SessionService};
 use authly::core::user::User;
-use authly::crypto::password::PasswordHasher;
-use authly::crypto::token::generate_token;
+use authly::crypto::password::{Argon2PasswordHasher, PasswordHasher};
 use authly::db::memory::{InMemorySessionRepository, InMemoryUserRepository};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
     let users = InMemoryUserRepository::new();
     let sessions = InMemorySessionRepository::new();
-    let hasher = authly::crypto::password::Argon2PasswordHasher::default();
+    let hasher = Argon2PasswordHasher::default();
     let config = AuthConfig::default();
+    let lifecycle = SessionService::new(sessions.clone(), SystemClock, config.session.clone());
 
     // Register: hash the password; the plaintext never leaves this call.
     let password = "correct horse battery staple";
@@ -46,25 +47,28 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let password_ok = hasher.verify_password(password, &password_hash)?;
     assert!(password_ok, "freshly hashed password must verify");
 
-    // Create a session with a fresh opaque token. Storing the raw token is
-    // wrong, and Authly does not yet implement token-at-rest hashing, so the
-    // demo stores an obviously fake placeholder instead of pretending to hash.
-    let _raw_token = generate_token(32)?;
-    let session = Session {
-        id: authly::core::ids::SessionId::generate(),
-        user_id: stored.id,
-        token_hash: "demo-token-hash-not-for-production".to_owned(),
-        expires_at: now + config.session.expires_in_secs,
-        ip_address: None,
-        user_agent: Some("demo".to_owned()),
-        created_at: now,
-        updated_at: now,
-    };
-    sessions.create(&session).await?;
+    // Create a session. Only the token hash is persisted; the raw token
+    // is returned here for cookie transport and never stored or logged.
+    let created = lifecycle
+        .create(stored.id, true, SessionContext::default())
+        .await?;
 
+    // Validate the raw token the way a request handler would.
+    let validated = lifecycle
+        .validate(&created.token)
+        .await?
+        .ok_or("fresh session must validate")?;
     println!(
-        "Registered {} ({}) with session {} expiring at {} ({} s).",
-        stored.name, stored.email, session.id, session.expires_at, config.session.expires_in_secs
+        "Registered {} ({}) with session {} (fresh: {}, refresh due: {}).",
+        stored.name,
+        stored.email,
+        validated.id,
+        lifecycle.is_fresh(&validated),
+        lifecycle.is_refresh_due(&validated, true),
     );
+
+    // Sign out: revoke by token; unknown tokens revoke silently.
+    lifecycle.revoke(&created.token).await?;
+    assert!(lifecycle.validate(&created.token).await?.is_none());
     Ok(())
 }

@@ -16,6 +16,7 @@ pub mod error;
 pub mod ids;
 pub mod repository;
 pub mod session;
+pub mod session_service;
 pub mod user;
 
 pub use clock::{Clock, FixedClock, SystemClock};
@@ -24,4 +25,7 @@ pub use error::AuthlyError;
 pub use ids::{SessionId, UserId};
 pub use repository::{SessionRepository, UserRepository};
 pub use session::Session;
+pub use session_service::{
+    CreatedSession, DONT_REMEMBER_EXPIRY_SECS, SessionContext, SessionService,
+};
 pub use user::User;
