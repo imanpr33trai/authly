@@ -8,8 +8,9 @@
 
 use std::future::Future;
 
+use crate::account::Account;
 use crate::error::AuthlyError;
-use crate::ids::{SessionId, UserId};
+use crate::ids::{AccountId, SessionId, UserId};
 use crate::session::Session;
 use crate::user::User;
 
@@ -125,6 +126,88 @@ pub trait SessionRepository: Send + Sync {
 
     /// Deletes every session belonging to a user. Returns the number of
     /// deleted sessions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthlyError::Store`] on backend failure.
+    fn delete_by_user_id(
+        &self,
+        user_id: UserId,
+    ) -> impl Future<Output = Result<u64, AuthlyError>> + Send;
+}
+
+/// Persistence contract for [`Account`] records.
+///
+/// Fidelity notes from upstream (`db/internal-adapter.ts` at pinned
+/// commit `52fab016`): the account table has no unique constraints
+/// beyond its primary key; `delete` of a missing row is a silent no-op
+/// (upstream `deleteWithHooks` skips the delete when nothing matches);
+/// lookups by `(providerId, accountId)` treat more than one match as
+/// corrupt state and fail.
+pub trait AccountRepository: Send + Sync {
+    /// Stores a new account. Fails with [`AuthlyError::Conflict`] only on
+    /// a duplicate primary key; duplicate provider identities are a
+    /// flow-level responsibility, mirroring upstream.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthlyError::Store`] on backend failure and
+    /// [`AuthlyError::Conflict`] on duplicate ID.
+    fn create(&self, account: &Account) -> impl Future<Output = Result<(), AuthlyError>> + Send;
+
+    /// Looks up an account by primary key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthlyError::Store`] on backend failure.
+    fn find_by_id(
+        &self,
+        id: AccountId,
+    ) -> impl Future<Output = Result<Option<Account>, AuthlyError>> + Send;
+
+    /// Lists all accounts belonging to a user.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthlyError::Store`] on backend failure.
+    fn find_by_user_id(
+        &self,
+        user_id: UserId,
+    ) -> impl Future<Output = Result<Vec<Account>, AuthlyError>> + Send;
+
+    /// Looks up an account by its provider identity key
+    /// `(providerId, accountId)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthlyError::Ambiguous`] when more than one account
+    /// matches (upstream `findAccountByKey` throws on this) and
+    /// [`AuthlyError::Store`] on backend failure.
+    fn find_by_provider_key(
+        &self,
+        provider_id: &str,
+        account_id: &str,
+    ) -> impl Future<Output = Result<Option<Account>, AuthlyError>> + Send;
+
+    /// Replaces an existing account record, matched by primary key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthlyError::NotFound`] if the account does not exist and
+    /// [`AuthlyError::Store`] on backend failure.
+    fn update(&self, account: &Account) -> impl Future<Output = Result<(), AuthlyError>> + Send;
+
+    /// Deletes an account by primary key. Deleting a missing account is
+    /// a silent success, matching upstream `deleteWithHooks`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthlyError::Store`] on backend failure.
+    fn delete(&self, id: AccountId) -> impl Future<Output = Result<(), AuthlyError>> + Send;
+
+    /// Deletes every account belonging to a user. Returns the number of
+    /// deleted accounts (upstream returns void; the count supports
+    /// tests and auditing).
     ///
     /// # Errors
     ///
