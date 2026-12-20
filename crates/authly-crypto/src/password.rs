@@ -1,7 +1,17 @@
 //! Password hashing and verification via Argon2id.
+//!
+//! Mirrors upstream Better Auth's default-hasher contract (verified in
+//! `@better-auth/utils@0.5.3`, the lockfile-pinned implementation, at
+//! upstream commit `52fab016`): the password is normalized with Unicode
+//! NFKC inside both [`PasswordHasher::hash_password`] and
+//! [`PasswordHasher::verify_password`], so a password and any of its
+//! NFKC-equivalent forms authenticate identically. Length policy and
+//! other validation are the caller's concern and run on the raw string
+//! before hashing.
 
 use argon2::password_hash::{PasswordHasher as _, PasswordVerifier as _, phc::PasswordHash};
 use argon2::{Algorithm, Argon2, Params, Version};
+use unicode_normalization::UnicodeNormalization;
 
 /// Memory cost in KiB for Argon2id (OWASP-recommended minimum: 19 MiB).
 pub const ARGON2ID_M_COST_KIB: u32 = 19 * 1024;
@@ -31,9 +41,17 @@ pub enum CryptoError {
 ///
 /// Implementations must use a password-hashing algorithm designed for
 /// passwords (see `docs/SECURITY.md`); never fast general-purpose hashes.
+///
+/// Contract parity with upstream's default hasher: the default
+/// implementation normalizes with Unicode NFKC before hashing and
+/// verifying. Custom implementations receive the raw, un-normalized
+/// password and own any normalization themselves.
 pub trait PasswordHasher: Send + Sync {
     /// Hashes a password, returning a PHC-format hash string that embeds
     /// the algorithm, parameters, and a unique random salt.
+    ///
+    /// The input is NFKC-normalized first; the plaintext never outlives
+    /// this call.
     ///
     /// # Errors
     ///
@@ -42,7 +60,10 @@ pub trait PasswordHasher: Send + Sync {
 
     /// Verifies a password against a PHC-format hash string.
     ///
-    /// Returns `Ok(false)` for a well-formed hash that does not match.
+    /// The input is NFKC-normalized first, exactly as in
+    /// [`PasswordHasher::hash_password`] — the same transformation on
+    /// both sides. Returns `Ok(false)` for a well-formed hash that does
+    /// not match.
     ///
     /// # Errors
     ///
@@ -50,6 +71,15 @@ pub trait PasswordHasher: Send + Sync {
     /// malformed and [`CryptoError::HashingFailure`] if verification fails
     /// for another reason.
     fn verify_password(&self, password: &str, hash: &str) -> Result<bool, CryptoError>;
+}
+
+/// Normalizes a password with Unicode NFKC, matching the upstream
+/// default hasher (`password.normalize("NFKC")` in
+/// `@better-auth/utils@0.5.3`). Both hashing and verification use this
+/// function, so canonically equivalent inputs authenticate identically.
+#[must_use]
+pub fn normalize_password(password: &str) -> String {
+    password.nfkc().collect()
 }
 
 /// Argon2id-based password hasher.
@@ -100,20 +130,27 @@ impl Argon2PasswordHasher {
 
 impl PasswordHasher for Argon2PasswordHasher {
     fn hash_password(&self, password: &str) -> Result<String, CryptoError> {
-        // `hash_password` generates a fresh, unique salt per hash from the
-        // OS CSPRNG via the password-hash crate's getrandom integration.
+        // NFKC first (upstream default-hasher behavior), then hand the
+        // normalized UTF-8 bytes to Argon2id; `hash_password` generates a
+        // fresh, unique salt per hash from the OS CSPRNG.
+        let normalized = normalize_password(password);
         let hash = self
             .build()?
-            .hash_password(password.as_bytes())
+            .hash_password(normalized.as_bytes())
             .map_err(|_| CryptoError::HashingFailure)?;
         Ok(hash.to_string())
     }
 
     fn verify_password(&self, password: &str, hash: &str) -> Result<bool, CryptoError> {
         // Parse first so malformed strings surface as InvalidHash instead
-        // of an opaque verification failure.
+        // of an opaque verification failure. Same NFKC normalization as
+        // hash_password — one transformation on both sides.
+        let normalized = normalize_password(password);
         let parsed = PasswordHash::new(hash).map_err(|_| CryptoError::InvalidHash)?;
-        match self.build()?.verify_password(password.as_bytes(), &parsed) {
+        match self
+            .build()?
+            .verify_password(normalized.as_bytes(), &parsed)
+        {
             Ok(()) => Ok(true),
             Err(argon2::password_hash::Error::PasswordInvalid) => Ok(false),
             Err(_) => Err(CryptoError::HashingFailure),
@@ -181,5 +218,64 @@ mod tests {
             Argon2PasswordHasher::with_params(0, 2, 1),
             Err(CryptoError::HashingFailure)
         );
+    }
+
+    // ---- NFKC normalization (upstream default-hasher contract) ----
+
+    #[test]
+    fn nfkc_known_mappings() {
+        // Compatibility decompositions and canonical compositions that
+        // NFKC must produce (UAX #15).
+        assert_eq!(normalize_password("ﬁle"), "file");
+        assert_eq!(normalize_password("１２３"), "123");
+        assert_eq!(normalize_password("ｶ\u{FF9E}"), "ガ");
+        assert_eq!(normalize_password("\u{212B}"), "\u{00C5}");
+        // NFKC is idempotent.
+        let once = normalize_password("ﬁ１ｶ\u{FF9E}");
+        assert_eq!(normalize_password(&once), once);
+    }
+
+    #[test]
+    fn nfkc_equivalent_forms_authenticate_identically() {
+        let hasher = Argon2PasswordHasher::default();
+        // The upstream contract test's input: fullwidth digits.
+        let raw = "비밀번호１２３４５６";
+        let normalized = normalize_password(raw);
+        assert_ne!(
+            raw, normalized,
+            "test input must actually change under NFKC"
+        );
+        let hash = hasher.hash_password(raw).unwrap();
+        assert!(hasher.verify_password(raw, &hash).unwrap());
+        assert!(hasher.verify_password(&normalized, &hash).unwrap());
+    }
+
+    #[test]
+    fn ligature_and_halfwidth_equivalence_round_trip() {
+        let hasher = Argon2PasswordHasher::default();
+        let hash = hasher.hash_password("ﬁleｶ\u{FF9E}").unwrap();
+        assert!(hasher.verify_password("fileガ", &hash).unwrap());
+        // And the reverse direction: hash the composed form, verify raw.
+        let hash2 = hasher.hash_password("fileガ").unwrap();
+        assert!(hasher.verify_password("ﬁleｶ\u{FF9E}", &hash2).unwrap());
+    }
+
+    #[test]
+    fn case_sensitivity_preserved_despite_normalization() {
+        // Upstream pins case sensitivity (password.test.ts
+        // "should be case-sensitive"); NFKC must not fold case.
+        let hasher = Argon2PasswordHasher::default();
+        let hash = hasher.hash_password("Password123").unwrap();
+        assert!(!hasher.verify_password("password123", &hash).unwrap());
+        assert!(!hasher.verify_password("PASSWORD123", &hash).unwrap());
+    }
+
+    #[test]
+    fn whitespace_is_not_trimmed() {
+        // Upstream applies no trim anywhere in password paths.
+        let hasher = Argon2PasswordHasher::default();
+        let hash = hasher.hash_password("  spaced  ").unwrap();
+        assert!(hasher.verify_password("  spaced  ", &hash).unwrap());
+        assert!(!hasher.verify_password("spaced", &hash).unwrap());
     }
 }
