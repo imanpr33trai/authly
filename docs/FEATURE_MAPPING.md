@@ -122,9 +122,10 @@ schema/types `auth-db`
 and database  
 schema
 
-CORE-003 Account model and identity Account schema `auth-core`, P0 Not started
-linking and account `auth-db`  
-operations
+CORE-003 Account model and identity Account schema `authly-core`, P0 Implemented
+linking and account `authly-db`   (model, repository,
+operations   credential service;
+   HTTP layer pending)
 
 CORE-004 Email/password signup Signup `auth-core`, P0 Not started
 endpoint, `auth-api`  
@@ -140,8 +141,12 @@ tests
 CORE-006 Password hashing and Password `authly-crypto` P0 Intentional
 verification utilities and   divergence
 configuration (Argon2id vs
-upstream scrypt;
-COMPAT-001)
+upstream scrypt,
+COMPAT-001; NFKC
+normalization ported
+and verified against
+@better-auth/utils
+0.5.3)
 
 CORE-007 Session creation Session `authly-core`, P0 Implemented
 service, `authly-db`   (domain

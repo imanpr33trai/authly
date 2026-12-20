@@ -85,23 +85,58 @@ dependency graph and phase definitions.
 ### 3.2 Credentials (email/password)
 
 - Password hashing: scrypt via `@better-auth/utils/password`
-  (parameters verified through upstream's own backward-compat tests:
-  N=16384, r=16, p=1, dkLen=64, 16 random salt bytes, hex
-  `salt:key` storage format). The vendored package source is not on
-  disk, so treat current-parameter equality as verified-by-test, not
-  read-from-source.
+  (N=16384, r=16, p=1, dkLen=64, maxmem=128·N·r·2, 16 random salt
+  bytes, hex `salt:key` storage format). VERIFIED against the
+  production implementation: the lockfile-pinned
+  `@better-auth/utils@0.5.3` tarball was read from the npm registry —
+  both the node:crypto variant (`password.node.mjs`) and the
+  @noble/hashes fallback (`password.mjs`) normalize the password with
+  `String.prototype.normalize("NFKC")` before scrypt, on hash AND
+  verify, with identical parameters.
+- KDF salt detail (port-correcting): the salt passed to scrypt is the
+  32-character ASCII hex STRING's UTF-8 bytes, not the decoded 16
+  salt bytes.
+- Normalization scope: the framework layer never pre-normalizes;
+  custom `password.hash`/`password.verify` overrides receive the raw
+  string. Length limits are checked on the raw string (UTF-16 code
+  units) BEFORE normalization; nothing re-validates length after
+  normalization.
 - Credential storage: `account` row with `providerId="credential"`,
-  `accountId = user.id`, `password` = hash
-  (`packages/core/src/db/schema/account.ts`).
-- Email normalization: lowercased on ingest and before every lookup.
-- Password policy: min 8 / max 128 by default; sign-up enforces both,
-  sign-in only max (legacy short passwords still authenticate).
+  `accountId = user.id`, `password` = hash (`returned: false`), plus
+  nullish OAuth token fields. NO unique constraints exist on the
+  account table beyond the primary key and the `userId` FK
+  (ON DELETE CASCADE, non-unique index).
+- Credential lookup: `findCredentialAccount` matches
+  `userId AND providerId="credential" AND accountId=userId`;
+  `(providerId, accountId)` lookups throw on more than one match
+  (`findAccountByKey` limit 2).
+- `updatePassword` is `updateMany` over those predicates: zero
+  matching rows silently succeeds; `updatedAt` is force-bumped.
+- `deleteAccount` of a missing row is a silent no-op
+  (`deleteWithHooks` skips the delete).
+- Email normalization: `toLowerCase()` on ingest and lookup
+  (Unicode-aware); stored-row comparison applies NFC + lowercase
+  (`internal-adapter.ts` `findUserByEmail`). Emails are never trimmed
+  and never NFKC-normalized.
+- Password policy: min 8 / max 128 by default (strict `<` and `>`
+  boundaries); password-setting paths enforce min AND max
+  (sign-up, change/set/reset password, admin create),
+  password-verification paths enforce max ONLY (sign-in, verify,
+  delete-user, two-factor) — legacy short passwords still
+  authenticate. Upstream coerces a configured `0` to the default via
+  `||`; Authly rejects inverted/zero limits as invalid config.
 - Anti-enumeration: unknown email, missing credential account, and
   wrong password all return the same 401 `INVALID_EMAIL_OR_PASSWORD`;
-  a dummy hash is computed on the no-account path to equalize timing.
+  a dummy hash is computed on the no-account and no-hash paths.
+  `checkPassword` (two-factor) dummy-hashes then 400
+  `INVALID_PASSWORD`. Request-password-reset does NOT dummy-hash —
+  it burns a discarded `generateId(24)` + token lookup instead.
 - Sign-up duplicate email: default 422 `USER_ALREADY_EXISTS…`; with
   email verification required, an opaque success with a synthetic user
-  is returned instead.
+  is returned instead (password hashed for timing).
+- Malformed stored hash: `@better-auth/utils` throws
+  ('Invalid password hash'); the framework does not catch it — it
+  becomes a 500. Authly surfaces it as `AuthlyError::Crypto`.
 
 ## 4. Feature inventory
 
@@ -112,13 +147,13 @@ reference [FEATURE_MAPPING.md](FEATURE_MAPPING.md).
 
 | ID | Feature | Upstream source (pinned commit) | Authly target | Dependencies | Security | Tests required | Status | Phase/Issue |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| CORE-006 | Password hashing/verification | `crypto/password.ts`, `utils/password.ts` | `authly-crypto` | none | high | roundtrip, wrong-password, malformed, params, unique salts | `implemented` (Argon2id; intentional divergence from upstream scrypt — see §6) | foundation PR #3 |
+| CORE-006 | Password hashing/verification | `crypto/password.ts`, `utils/password.ts`, `@better-auth/utils@0.5.3` dist | `authly-crypto` | none | high | roundtrip, wrong-password, malformed, params, unique salts, NFKC equivalence | `implemented` (Argon2id — intentional divergence, COMPAT-001; NFKC normalization ported and verified against the vendored implementation) | PR #3, Phase 2 |
 | CORE-002 | User model | `packages/core/src/db/schema/user.ts` | `authly-core` | none | medium | serde shape, roundtrip | `implemented` (camelCase shape; email normalization pending) | foundation PR #3 |
 | CORE-007 | Session creation + persistence | `db/internal-adapter.ts` `createSession` | `authly-core`, `authly-db` | token generation, token-at-rest hashing, clock, session repo | high | creation defaults, dont-remember expiry, hashed lookup | `implemented` | Phase 1, #4 |
 | CORE-009 | Session expiration rules | `api/routes/session.ts` expiry check | `authly-core`, `authly-db` | clock | high | strict `<` boundary regression, expired-cleanup | `implemented` (strict `<` boundary fixed with regression test) | Phase 1, #4 |
 | CORE-010 | Session revocation/sign-out semantics | `api/routes/sign-out.ts`, `revoke-*` | `authly-core`, `authly-db` | session repo, ownership check | high | revoke own only, unknown-token success, revoke-all | `implemented` (domain service; HTTP surface later) | Phase 1, #4 |
 | CORE-011 | Cookie generation/parsing (domain-level) | `cookies/index.ts` | `authly-core` (+ adapters later) | signed-cookie format, config | high | attributes, signed value roundtrip, prefix rules | `blocked` (signed-cookie format lives in non-vendored `better-call`; needs format research or divergence decision) | Phase 4 |
-| CORE-003 | Account model + identity linking | `packages/core/src/db/schema/account.ts`, `internal-adapter.ts` `linkAccount` | `authly-core`, `authly-db` | user model | medium | providerId="credential" semantics, duplicate rules | `ready` | Phase 2 |
+| CORE-003 | Account model + identity linking | `packages/core/src/db/schema/account.ts`, `internal-adapter.ts` `linkAccount` | `authly-core`, `authly-db` | user model | medium | providerId="credential" semantics, duplicate rules | `implemented` (model, repository, credential service) | Phase 2, #6 |
 | CORE-004 | Email/password sign-up | `api/routes/sign-up.ts` | `authly-core` service + `authly-api` | account model, password policy, session issuance, email normalization | high | validation order, duplicate modes incl. synthetic-user, error codes | `ready` (after Phase 2) | Phase 2/3 |
 | CORE-005 | Email/password sign-in | `api/routes/sign-in.ts` | `authly-core` service + `authly-api` | account lookup, password verify, session issuance | high | uniform error incl. dummy-hash timing path, max-only policy | `ready` (after Phase 2) | Phase 2/3 |
 | CORE-008 | Current session retrieval | `api/routes/session.ts` `getSession` | `authly-core` + `authly-api` | session validation, refresh policy | medium | null-on-invalid, refresh throttle, cache-control | `blocked` (needs API layer) | Phase 3 |
@@ -217,6 +252,22 @@ pick the highest-value phase whose dependencies are all `implemented`.
 Record blocked/deferred rationale in section 4.
 
 ## 8. Phase log
+## 8. Phase log
+
+- **Phase 2 — Accounts & credential storage (implemented, awaiting
+  review).** Issue #6. Delivered: `Account` model with the verified
+  upstream field set (secrets never serialized, redacted Debug),
+  `AccountRepository` contract + in-memory adapter, password NFKC
+  normalization inside the default hasher (verified against the
+  lockfile-pinned `@better-auth/utils@0.5.3` source, not just tests),
+  `PasswordPolicy` with upstream's UTF-16/raw-string/min-max asymmetry
+  semantics, email normalization helpers (lowercase; NFC+lowercase
+  comparison), and `CredentialService` with anti-enumeration dummy-hash
+  verification and `updateMany`-faithful password updates. New
+  dependency: `unicode-normalization` 0.1.26. Deferred to Phase 3:
+  sign-up/sign-in orchestration, duplicate-email synthetic-user mode,
+  HTTP error mapping. Registered divergence: duplicate credential rows
+  fail loudly in Authly (upstream `findOne` silently tolerates them).
 
 - **Phase 1 — Session lifecycle & token security (implemented, awaiting
   review).** Issue #4. Delivered: upstream-format session token
