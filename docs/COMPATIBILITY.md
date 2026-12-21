@@ -471,6 +471,13 @@ COMPAT-003 Session cookie `better-auth.session_token` `authly.session_token` Pro
 name (with `__Secure-` (provisional) parity question not a security be revisited with cookie
 prefix when secure) open control) transport (Phase 4)
 
+COMPAT-004 Duplicate credential Duplicate rows for Duplicate credential Positive: corrupt Closed, `implemented`
+rows / ambiguous (providerId, accountId) rows fail loudly state fails (domain layer,
+keys are silently tolerated (AuthlyError::Ambiguous) instead of silently instead of silently Phase 2); differential
+by findOne; findAccountByKey by first-match; ambiguous ambiguous tests pending
+throws on >1 match keys throw (same intent
+as upstream findAccountByKey)
+
 -----------------------------------------------------------------------
 
 The example-only row was removed once real entries replaced it.

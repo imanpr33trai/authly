@@ -15,6 +15,9 @@ authly-crypto = { path = "../authly-crypto", version = "0.1.0" }
 serde.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
+# Unicode NFC normalization for email comparison (same crate as the
+# crypto NFKC path; pure Rust, rust-lang maintained).
+unicode-normalization.workspace = true
 
 [dev-dependencies]
 serde_json = "1"

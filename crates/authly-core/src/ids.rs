@@ -65,6 +65,12 @@ define_id! {
     SessionId
 }
 
+define_id! {
+    /// Unique identifier of an authentication account (a provider-linked
+    /// identity, e.g. the credential account holding a password hash).
+    AccountId
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
