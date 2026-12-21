@@ -119,11 +119,12 @@ dependency graph and phase definitions.
   (`internal-adapter.ts` `findUserByEmail`). Emails are never trimmed
   and never NFKC-normalized.
 - Password policy: min 8 / max 128 by default (strict `<` and `>`
-  boundaries); password-setting paths enforce min AND max
-  (sign-up, change/set/reset password, admin create),
-  password-verification paths enforce max ONLY (sign-in, verify,
-  delete-user, two-factor) — legacy short passwords still
-  authenticate. Upstream coerces a configured `0` to the default via
+  boundaries); password-setting paths enforce min AND max (sign-up,
+  change/set/reset password, admin set-user-password), while admin
+  create-user enforces max ONLY (`plugins/admin/routes.ts:435`, no
+  minimum check); password-verification paths enforce max ONLY
+  (sign-in, verify, delete-user, two-factor) — legacy short passwords
+  still authenticate. Upstream coerces a configured `0` to the default via
   `||`; Authly rejects inverted/zero limits as invalid config.
 - Anti-enumeration: unknown email, missing credential account, and
   wrong password all return the same 401 `INVALID_EMAIL_OR_PASSWORD`;
@@ -251,7 +252,6 @@ actual code, verify prior phases are merged, check open issues/PRs, and
 pick the highest-value phase whose dependencies are all `implemented`.
 Record blocked/deferred rationale in section 4.
 
-## 8. Phase log
 ## 8. Phase log
 
 - **Phase 2 — Accounts & credential storage (implemented, awaiting

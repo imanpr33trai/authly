@@ -40,17 +40,21 @@ pub struct Account {
     /// equals the user ID (upstream `findCredentialAccount` contract).
     pub account_id: String,
     /// Password hash for credential accounts; `None` otherwise. Never
-    /// serialized and redacted in `Debug` output.
-    #[serde(skip_serializing)]
+    /// serialized, never deserialized from untrusted JSON (defaults to
+    /// `None`), and redacted in `Debug` output.
+    #[serde(skip_serializing, skip_deserializing)]
     password: Option<String>,
-    /// OAuth access token, when the provider issued one. Never serialized.
-    #[serde(skip_serializing)]
+    /// OAuth access token, when the provider issued one. Never
+    /// serialized or deserialized.
+    #[serde(skip_serializing, skip_deserializing)]
     access_token: Option<String>,
-    /// OAuth refresh token, when the provider issued one. Never serialized.
-    #[serde(skip_serializing)]
+    /// OAuth refresh token, when the provider issued one. Never
+    /// serialized or deserialized.
+    #[serde(skip_serializing, skip_deserializing)]
     refresh_token: Option<String>,
-    /// OIDC ID token, when the provider issued one. Never serialized.
-    #[serde(skip_serializing)]
+    /// OIDC ID token, when the provider issued one. Never serialized or
+    /// deserialized.
+    #[serde(skip_serializing, skip_deserializing)]
     id_token: Option<String>,
     /// OAuth access-token expiry as Unix seconds.
     pub access_token_expires_at: Option<i64>,
@@ -243,5 +247,22 @@ mod tests {
         // The hash is skipped on serialize, so it cannot survive a
         // serialization round trip by design.
         assert_eq!(back.password_hash(), None);
+    }
+
+    #[test]
+    fn deserialization_cannot_inject_secret_fields() {
+        let account = account_with_password();
+        let json = serde_json::to_string(&account).unwrap();
+        // An attacker-supplied payload carrying secret fields must not
+        // populate them: skipped fields deserialize to None.
+        let injected = json.replace(
+            "\"providerId\":\"credential\"",
+            "\"providerId\":\"credential\",\"password\":\"attacker-hash\",\"accessToken\":\"stolen\"",
+        );
+        let parsed: Account = serde_json::from_str(&injected).unwrap();
+        assert_eq!(parsed.password_hash(), None);
+        assert_eq!(parsed.access_token(), None);
+        assert_eq!(parsed.refresh_token(), None);
+        assert_eq!(parsed.id_token(), None);
     }
 }

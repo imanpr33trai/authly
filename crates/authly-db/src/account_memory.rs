@@ -246,4 +246,50 @@ mod tests {
         repo.create(&account).await.unwrap();
         assert!(clone.find_by_id(account.id).await.unwrap().is_some());
     }
+
+    #[test]
+    fn concurrent_duplicate_create_yields_exactly_one_conflict() {
+        // Security regression guard: the PK-conflict contract must hold
+        // under concurrent creation of the same identity, not just
+        // sequential calls.
+        let repo = std::sync::Arc::new(InMemoryAccountRepository::new());
+        let dup = credential_account(UserId::generate());
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let repo = std::sync::Arc::clone(&repo);
+                let dup = dup.clone();
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    tokio::runtime::Builder::new_current_thread()
+                        .build()
+                        .unwrap()
+                        .block_on(repo.create(&dup))
+                })
+            })
+            .collect();
+
+        let outcomes: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        let conflicts = outcomes
+            .iter()
+            .filter(|result| **result == Err(AuthlyError::Conflict))
+            .count();
+        assert_eq!(conflicts, 1, "exactly one create must win: {outcomes:?}");
+        assert_eq!(
+            outcomes.iter().filter(|r| r.is_ok()).count(),
+            1,
+            "exactly one create must succeed"
+        );
+        // The row exists exactly once.
+        let stored = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(repo.find_by_id(dup.id));
+        assert_eq!(stored.unwrap().unwrap().id, dup.id);
+    }
 }

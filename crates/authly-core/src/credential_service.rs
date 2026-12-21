@@ -23,6 +23,7 @@ use authly_crypto::PasswordHasher;
 use crate::account::{Account, CREDENTIAL_PROVIDER_ID};
 use crate::error::AuthlyError;
 use crate::ids::UserId;
+use crate::password_policy::PasswordPolicy;
 use crate::repository::AccountRepository;
 
 /// Outcome of a credential verification. Rejections carry no detail:
@@ -39,17 +40,47 @@ pub enum CredentialVerification {
 
 /// Credential operations over an account repository and a password
 /// hasher.
+///
+/// The service owns the upstream password-length policy and enforces it
+/// before any hashing work: verification paths check the maximum only,
+/// password-setting paths check minimum and maximum — mirroring
+/// upstream's `assertPasswordNotTooLong` / `assertPasswordNotTooShort`
+/// call sites, which run before lookup and before any hash/verify work
+/// (proven by upstream tests asserting the hash/verify mocks are never
+/// called on rejection).
 #[derive(Debug, Clone)]
 pub struct CredentialService<A: AccountRepository, H: PasswordHasher> {
     accounts: A,
     hasher: H,
+    policy: PasswordPolicy,
 }
 
 impl<A: AccountRepository, H: PasswordHasher> CredentialService<A, H> {
-    /// Creates a service over the given account repository and hasher.
+    /// Creates a service over the given account repository and hasher,
+    /// with the default password policy (min 8 / max 128).
     #[must_use]
-    pub const fn new(accounts: A, hasher: H) -> Self {
-        Self { accounts, hasher }
+    pub fn new(accounts: A, hasher: H) -> Self {
+        Self {
+            accounts,
+            hasher,
+            policy: PasswordPolicy::default(),
+        }
+    }
+
+    /// Creates a service with an explicit password policy.
+    #[must_use]
+    pub const fn with_policy(accounts: A, hasher: H, policy: PasswordPolicy) -> Self {
+        Self {
+            accounts,
+            hasher,
+            policy,
+        }
+    }
+
+    /// Returns the configured password policy.
+    #[must_use]
+    pub const fn policy(&self) -> &PasswordPolicy {
+        &self.policy
     }
 
     /// Looks up the credential account for `user_id`.
@@ -85,22 +116,32 @@ impl<A: AccountRepository, H: PasswordHasher> CredentialService<A, H> {
 
     /// Verifies a password against the user's credential account.
     ///
-    /// Performs the same work on every path: when no credential account
-    /// exists or the account has no stored hash, a dummy hash of the
-    /// supplied password is computed and discarded (upstream timing
-    /// equalization), and the outcome is identical to a wrong password.
+    /// The maximum-length policy check runs FIRST, before any lookup or
+    /// hashing work (upstream rejects over-long passwords with
+    /// `PASSWORD_TOO_LONG` before touching the hasher, on known and
+    /// unknown accounts alike).
+    ///
+    /// Past that gate, the same work happens on every rejection path:
+    /// when no credential account exists or the account has no stored
+    /// hash, a dummy hash of the supplied password is computed and
+    /// discarded (upstream timing equalization), and the outcome is
+    /// identical to a wrong password.
     ///
     /// # Errors
     ///
-    /// Returns [`AuthlyError::Crypto`] when the stored hash is malformed
-    /// (propagates like upstream's uncaught verify error) and
-    /// [`AuthlyError::Store`] on backend failure. Rejections themselves
-    /// are [`CredentialVerification::Rejected`], not errors.
+    /// Returns [`AuthlyError::PasswordTooLong`] before any hashing when
+    /// the raw password exceeds the policy maximum (upstream parity, a
+    /// deliberate exception to uniform rejection), [`AuthlyError::Crypto`]
+    /// when the stored hash is malformed (propagates like upstream's
+    /// uncaught verify error), and [`AuthlyError::Store`] on backend
+    /// failure. Credential rejections themselves are
+    /// [`CredentialVerification::Rejected`], not errors.
     pub async fn verify(
         &self,
         user_id: UserId,
         password: &str,
     ) -> Result<CredentialVerification, AuthlyError> {
+        self.policy.validate_for_verification(password)?;
         let Some(account) = self.find_credential(user_id).await? else {
             self.dummy_hash(password).await?;
             return Ok(CredentialVerification::Rejected);
@@ -124,15 +165,19 @@ impl<A: AccountRepository, H: PasswordHasher> CredentialService<A, H> {
     /// `checkPassword` shape, minus its enumeration protections which
     /// live at the HTTP layer).
     ///
+    /// The maximum-length policy check runs before verification.
+    ///
     /// # Errors
     ///
-    /// Returns [`AuthlyError::Crypto`] on malformed hash or hashing
-    /// failure.
+    /// Returns [`AuthlyError::PasswordTooLong`] when the raw password
+    /// exceeds the policy maximum and [`AuthlyError::Crypto`] on
+    /// malformed hash or hashing failure.
     pub async fn verify_against(
         &self,
         password: &str,
         stored_hash: &str,
     ) -> Result<CredentialVerification, AuthlyError> {
+        self.policy.validate_for_verification(password)?;
         let matched = self
             .hasher
             .verify_password(password, stored_hash)
@@ -144,33 +189,47 @@ impl<A: AccountRepository, H: PasswordHasher> CredentialService<A, H> {
         })
     }
 
-    /// Replaces the stored password hash on the user's credential
-    /// account. Returns the number of updated rows.
+    /// Replaces the user's password: validates the new password with the
+    /// setting-path policy (minimum AND maximum), hashes it, and updates
+    /// the stored credential row. Returns the number of updated rows.
     ///
-    /// Mirrors upstream `updatePassword` (`updateMany` semantics): zero
-    /// matching rows is a silent success, not an error.
+    /// Mirrors the upstream change-password flow: the policy assertions
+    /// run before hashing, and the account row's `updated_at` is bumped
+    /// to `now_unix` (upstream `onUpdate` semantics on the account
+    /// table). Mirrors upstream `updatePassword` (`updateMany`
+    /// semantics): zero matching rows is a silent success, not an error.
     ///
     /// # Errors
     ///
-    /// Returns [`AuthlyError::Ambiguous`] on duplicate credential rows,
+    /// Returns [`AuthlyError::PasswordTooShort`] or
+    /// [`AuthlyError::PasswordTooLong`] before any hashing,
+    /// [`AuthlyError::Ambiguous`] on duplicate credential rows,
     /// [`AuthlyError::Store`] on backend failure, and
     /// [`AuthlyError::Crypto`] if hashing fails.
     pub async fn update_password(
         &self,
         user_id: UserId,
-        new_password_hash: &str,
+        new_password: &str,
+        now_unix: i64,
     ) -> Result<u64, AuthlyError> {
+        self.policy.validate_for_setting(new_password)?;
         let credential = self.find_credential(user_id).await?;
         let Some(mut account) = credential else {
             return Ok(0);
         };
-        account.set_password_hash(Some(new_password_hash.to_owned()));
+        let new_hash = self
+            .hasher
+            .hash_password(new_password)
+            .map_err(crypto_error)?;
+        account.set_password_hash(Some(new_hash));
+        account.updated_at = now_unix;
         self.accounts.update(&account).await?;
         Ok(1)
     }
 
-    /// Links a new credential account carrying `new_password_hash` for
-    /// `user_id` (upstream `linkAccount` with `providerId="credential"`,
+    /// Links a new credential account for `user_id`: validates the
+    /// password with the setting-path policy, hashes it, and creates the
+    /// account row (upstream `linkAccount` with `providerId="credential"`,
     /// `accountId=userId`).
     ///
     /// No duplicate guard exists at the storage layer upstream; callers
@@ -179,16 +238,19 @@ impl<A: AccountRepository, H: PasswordHasher> CredentialService<A, H> {
     ///
     /// # Errors
     ///
-    /// Returns [`AuthlyError::Store`] on backend failure and
+    /// Returns [`AuthlyError::PasswordTooShort`] or
+    /// [`AuthlyError::PasswordTooLong`] before any hashing,
+    /// [`AuthlyError::Store`] on backend failure, and
     /// [`AuthlyError::Conflict`] on duplicate account ID.
     pub async fn link_credential(
         &self,
         user_id: UserId,
-        new_password_hash: &str,
+        password: &str,
         now_unix: i64,
     ) -> Result<Account, AuthlyError> {
-        let account =
-            Account::new_credential(user_id, Some(new_password_hash.to_owned()), now_unix);
+        self.policy.validate_for_setting(password)?;
+        let hash = self.hasher.hash_password(password).map_err(crypto_error)?;
+        let account = Account::new_credential(user_id, Some(hash), now_unix);
         self.accounts.create(&account).await?;
         Ok(account)
     }
@@ -348,18 +410,16 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn verify_round_trip_with_real_hasher() {
-        let (svc, repo, _) = service();
+        // link_credential now validates and hashes internally: the raw
+        // fullwidth password passes the setting policy (10 UTF-16 units).
+        let (svc, _repo, _) = service();
         let uid = UserId::generate();
-        let account = svc.link_credential(uid, "unused", 1_000).await.unwrap();
-        // Overwrite with a real hash of the test password.
-        let mut stored = repo.find_by_id(account.id).await.unwrap().unwrap();
-        let hash = authly_crypto::Argon2PasswordHasher::default()
-            .hash_password("비밀번호１２３４５６")
+        svc.link_credential(uid, "비밀번호１２３４５６", 1_000)
+            .await
             .unwrap();
-        stored.set_password_hash(Some(hash));
-        repo.update(&stored).await.unwrap();
 
-        // Raw fullwidth form and its NFKC form both verify.
+        // Raw fullwidth form and its NFKC form both verify (the hasher
+        // normalized at link time and normalizes again at verify time).
         assert_eq!(
             svc.verify(uid, "비밀번호１２３４５６").await.unwrap(),
             CredentialVerification::Verified
@@ -369,7 +429,7 @@ mod tests {
             CredentialVerification::Verified
         );
         assert_eq!(
-            svc.verify(uid, "wrong").await.unwrap(),
+            svc.verify(uid, "wrong-password").await.unwrap(),
             CredentialVerification::Rejected
         );
     }
@@ -391,7 +451,10 @@ mod tests {
     async fn credential_without_hash_performs_dummy_hash_and_rejects_uniformly() {
         let (svc, repo, hasher) = service();
         let uid = UserId::generate();
-        svc.link_credential(uid, "unused", 1_000).await.unwrap();
+        svc.link_credential(uid, "valid-password", 1_000)
+            .await
+            .unwrap();
+        hasher.hash_calls.store(0, Ordering::SeqCst); // ignore the link-time hash
         // Clear the stored hash: credential account exists but has no password.
         let mut account = repo.find_by_user_id(uid).await.unwrap().remove(0);
         account.set_password_hash(None);
@@ -431,25 +494,30 @@ mod tests {
     async fn ambiguous_credential_rows_are_an_error() {
         let (svc, _repo, _) = service();
         let uid = UserId::generate();
-        svc.link_credential(uid, "h1", 1_000).await.unwrap();
-        svc.link_credential(uid, "h2", 1_000).await.unwrap();
+        svc.link_credential(uid, "first-password", 1_000)
+            .await
+            .unwrap();
+        svc.link_credential(uid, "second-password", 1_000)
+            .await
+            .unwrap();
         let err = svc.find_credential(uid).await.expect_err("must fail");
         assert!(matches!(err, AuthlyError::Ambiguous(_)));
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn update_password_rotates_hash_and_verifies_new_password() {
+    async fn update_password_rotates_hash_verifies_new_and_bumps_updated_at() {
         let (svc, _repo, _) = service();
         let uid = UserId::generate();
-        let old = authly_crypto::Argon2PasswordHasher::default()
-            .hash_password("old-password")
+        svc.link_credential(uid, "old-password", 1_000)
+            .await
             .unwrap();
-        svc.link_credential(uid, &old, 1_000).await.unwrap();
 
-        let new = authly_crypto::Argon2PasswordHasher::default()
-            .hash_password("new-password")
-            .unwrap();
-        assert_eq!(svc.update_password(uid, &new).await.unwrap(), 1);
+        assert_eq!(
+            svc.update_password(uid, "new-password", 5_000)
+                .await
+                .unwrap(),
+            1
+        );
         assert_eq!(
             svc.verify(uid, "new-password").await.unwrap(),
             CredentialVerification::Verified
@@ -458,6 +526,10 @@ mod tests {
             svc.verify(uid, "old-password").await.unwrap(),
             CredentialVerification::Rejected
         );
+        // Upstream onUpdate semantics: rotation bumps updated_at.
+        let account = svc.find_credential(uid).await.unwrap().unwrap();
+        assert_eq!(account.updated_at, 5_000);
+        assert_eq!(account.created_at, 1_000);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -465,7 +537,9 @@ mod tests {
         // Upstream updatePassword (updateMany) no-ops on zero rows.
         let (svc, _repo, _) = service();
         assert_eq!(
-            svc.update_password(UserId::generate(), "h").await.unwrap(),
+            svc.update_password(UserId::generate(), "some-password", 1_000)
+                .await
+                .unwrap(),
             0
         );
     }
