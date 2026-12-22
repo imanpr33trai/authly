@@ -940,6 +940,44 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn sign_in_user_without_credential_account_rejects_with_dummy_hash() {
+        // An externally-created user (no credential account yet) must be
+        // indistinguishable from an unknown email: uniform rejection
+        // with the dummy-hash equalizer (upstream sign-in path C).
+        let f = fixture(enabled(), 1_000_000);
+        let now = 1_000_000;
+        let external = User {
+            id: UserId::generate(),
+            name: "External".to_owned(),
+            email: "external@example.com".to_owned(),
+            email_verified: true,
+            image: None,
+            created_at: now,
+            updated_at: now,
+        };
+        f.users.create(&external).await.unwrap();
+        f.hasher.hash_calls.store(0, Ordering::SeqCst);
+        f.hasher.verify_calls.store(0, Ordering::SeqCst);
+
+        assert_eq!(
+            f.svc
+                .sign_in(SignInInput {
+                    email: "external@example.com".to_owned(),
+                    password: "whatever-pass".to_owned(),
+                    remember_me: true,
+                })
+                .await,
+            Err(AuthlyError::InvalidCredentials)
+        );
+        assert_eq!(f.hasher.hash_calls.load(Ordering::SeqCst), 1, "dummy hash");
+        assert_eq!(
+            f.hasher.verify_calls.load(Ordering::SeqCst),
+            0,
+            "no verify attempted"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn sign_in_enforces_max_length_only_before_any_work() {
         let f = fixture(enabled(), 1_000_000);
         // Short passwords are NOT rejected at sign-in (upstream parity).
