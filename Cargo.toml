@@ -47,6 +47,8 @@ sha2 = { version = "0.11.3", default-features = false }
 # Unicode NFKC normalization for passwords (rust-lang maintained; the
 # canonical Rust implementation of UAX #15).
 unicode-normalization = { version = "0.1.26", default-features = false }
+# Maintained regex engine for the ported zod email-grammar validator.
+regex = { version = "1.13.2", default-features = false, features = ["std", "perf"] }
 
 [package]
 name = "authly"

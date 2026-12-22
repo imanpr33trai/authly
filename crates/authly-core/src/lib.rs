@@ -15,6 +15,7 @@ pub mod clock;
 pub mod config;
 pub mod credential_service;
 pub mod email;
+pub mod email_password_service;
 pub mod error;
 pub mod ids;
 pub mod password_policy;
@@ -27,7 +28,11 @@ pub use account::{Account, CREDENTIAL_PROVIDER_ID};
 pub use clock::{Clock, FixedClock, SystemClock};
 pub use config::{AuthConfig, SessionConfig};
 pub use credential_service::{CredentialService, CredentialVerification};
-pub use email::{email_matches_stored, normalize_email};
+pub use email::{email_matches_stored, is_valid_email, normalize_email};
+pub use email_password_service::{
+    EmailPasswordConfig, EmailPasswordService, SignInInput, SignInSuccess, SignUpInput,
+    SignUpOutcome,
+};
 pub use error::AuthlyError;
 pub use ids::{AccountId, SessionId, UserId};
 pub use password_policy::{

@@ -143,11 +143,11 @@ impl<A: AccountRepository, H: PasswordHasher> CredentialService<A, H> {
     ) -> Result<CredentialVerification, AuthlyError> {
         self.policy.validate_for_verification(password)?;
         let Some(account) = self.find_credential(user_id).await? else {
-            self.dummy_hash(password).await?;
+            self.dummy_hash_public(password).await?;
             return Ok(CredentialVerification::Rejected);
         };
         let Some(stored_hash) = account.password_hash().map(str::to_owned) else {
-            self.dummy_hash(password).await?;
+            self.dummy_hash_public(password).await?;
             return Ok(CredentialVerification::Rejected);
         };
         let matched = self
@@ -255,9 +255,47 @@ impl<A: AccountRepository, H: PasswordHasher> CredentialService<A, H> {
         Ok(account)
     }
 
+    /// Hashes a password for storage (the raw password never outlives
+    /// the call; NFKC normalization happens inside the hasher).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthlyError::Crypto`] if hashing fails.
+    pub async fn hash_for_storage(&self, password: &str) -> Result<String, AuthlyError> {
+        self.hasher.hash_password(password).map_err(crypto_error)
+    }
+
+    /// Persists a pre-built account record (used by composed flows that
+    /// control user creation themselves and need transaction-like
+    /// compensation on failure).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthlyError::Store`] on backend failure and
+    /// [`AuthlyError::Conflict`] on duplicate ID.
+    pub async fn link_created(&self, account: &Account) -> Result<(), AuthlyError> {
+        self.accounts.create(account).await
+    }
+
+    /// Deletes every account belonging to `user_id`; compensation
+    /// helper for flows that approximate upstream transactions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthlyError::Store`] on backend failure.
+    pub async fn delete_for(&self, user_id: UserId) -> Result<u64, AuthlyError> {
+        self.accounts.delete_by_user_id(user_id).await
+    }
+
     /// Burns hashing work without using the result, mirroring upstream's
-    /// dummy-hash timing equalization.
-    async fn dummy_hash(&self, password: &str) -> Result<(), AuthlyError> {
+    /// dummy-hash timing equalization. Public so composed flows (the
+    /// email/password service) apply the same work on their own
+    /// missing-account paths.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthlyError::Crypto`] if hashing fails.
+    pub async fn dummy_hash_public(&self, password: &str) -> Result<(), AuthlyError> {
         let _ = self.hasher.hash_password(password).map_err(crypto_error)?;
         Ok(())
     }

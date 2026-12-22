@@ -135,6 +135,27 @@ dependency graph and phase definitions.
 - Sign-up duplicate email: default 422 `USER_ALREADY_EXISTS…`; with
   email verification required, an opaque success with a synthetic user
   is returned instead (password hashed for timing).
+- Sign-up execution order (verified, `sign-up.ts`): gate →
+  `z.email()` grammar (ASCII-only local parts) → password presence →
+  min-then-max policy → duplicate lookup → hash → create user
+  (`emailVerified: false`, name never trimmed/defaulted, image
+  `?? null`) → `linkAccount` → queued verification-email hook →
+  auto-sign-in session (`rememberMe === false` → 1-day dont-remember).
+  All inside `runWithTransaction`: a session failure rolls back user
+  and account.
+- Synthetic duplicate response (`buildGenericDuplicateResponse`): fresh
+  random ID, submitted name, normalized email, `emailVerified: false`,
+  `token: null`; a dummy hash runs first for timing; both the
+  existing-email path AND gate rejections under the same mode return
+  it (closing the enumeration channel).
+- Sign-in response: `{ redirect: !!callbackURL, token: session.token,
+  url, user }`; `EMAIL_NOT_VERIFIED` (403) fires only AFTER successful
+  password verification. Sign-in is NOT wrapped in a transaction.
+- Email-verification seam: sign-up sends when
+  `sendOnSignUp ?? requireEmailVerification` (and a send callback is
+  configured); tokens are stateless HMAC HS256 JWTs (1-hour default
+  expiry), no DB record; send failures are logged and swallowed — they
+  never fail the flow.
 - Malformed stored hash: `@better-auth/utils` throws
   ('Invalid password hash'); the framework does not catch it — it
   becomes a 500. Authly surfaces it as `AuthlyError::Crypto`.
@@ -155,8 +176,8 @@ reference [FEATURE_MAPPING.md](FEATURE_MAPPING.md).
 | CORE-010 | Session revocation/sign-out semantics | `api/routes/sign-out.ts`, `revoke-*` | `authly-core`, `authly-db` | session repo, ownership check | high | revoke own only, unknown-token success, revoke-all | `implemented` (domain service; HTTP surface later) | Phase 1, #4 |
 | CORE-011 | Cookie generation/parsing (domain-level) | `cookies/index.ts` | `authly-core` (+ adapters later) | signed-cookie format, config | high | attributes, signed value roundtrip, prefix rules | `blocked` (signed-cookie format lives in non-vendored `better-call`; needs format research or divergence decision) | Phase 4 |
 | CORE-003 | Account model + identity linking | `packages/core/src/db/schema/account.ts`, `internal-adapter.ts` `linkAccount` | `authly-core`, `authly-db` | user model | medium | providerId="credential" semantics, duplicate rules | `implemented` (model, repository, credential service) | Phase 2, #6 |
-| CORE-004 | Email/password sign-up | `api/routes/sign-up.ts` | `authly-core` service + `authly-api` | account model, password policy, session issuance, email normalization | high | validation order, duplicate modes incl. synthetic-user, error codes | `ready` (after Phase 2) | Phase 2/3 |
-| CORE-005 | Email/password sign-in | `api/routes/sign-in.ts` | `authly-core` service + `authly-api` | account lookup, password verify, session issuance | high | uniform error incl. dummy-hash timing path, max-only policy | `ready` (after Phase 2) | Phase 2/3 |
+| CORE-004 | Email/password sign-up | `api/routes/sign-up.ts` | `authly-core` service + `authly-api` | account model, password policy, session issuance, email normalization | high | validation order, duplicate modes incl. synthetic-user, error codes | `implemented` (application service; HTTP layer pending) | Phase 3 |
+| CORE-005 | Email/password sign-in | `api/routes/sign-in.ts` | `authly-core` service + `authly-api` | account lookup, password verify, session issuance | high | uniform error incl. dummy-hash timing path, max-only policy | `implemented` (application service; HTTP layer pending) | Phase 3 |
 | CORE-008 | Current session retrieval | `api/routes/session.ts` `getSession` | `authly-core` + `authly-api` | session validation, refresh policy | medium | null-on-invalid, refresh throttle, cache-control | `blocked` (needs API layer) | Phase 3 |
 | CORE-001 | Auth instance construction/config | `auth/`, `context/create-context.ts` | `authly` facade | most core services | low | config defaults, builder | `not_started` | Phase 3+ |
 | — | Application services layer (use cases over repos) | internal adapters | `authly-core` | Phase 1 services | medium | per service | `in_progress` (SessionService done; credential services in Phase 2/3) | Phase 1+ |
@@ -253,6 +274,20 @@ pick the highest-value phase whose dependencies are all `implemented`.
 Record blocked/deferred rationale in section 4.
 
 ## 8. Phase log
+## 8. Phase log
+
+- **Phase 3 — Email/password authentication services (implemented,
+  awaiting review).** Delivered: `EmailPasswordService` with the
+  verified upstream execution order for sign-up and sign-in,
+  `EmailPasswordConfig` (upstream option surface incl. the `enabled:
+  false` opt-in default), the ported zod email grammar (`regex` crate,
+  ASCII-only local parts), opaque synthetic-user duplicate mode with
+  dummy-hash timing equalization, uniform sign-in rejections, the
+  post-verification `EMAIL_NOT_VERIFIED` gate, and dont-remember
+  session wiring through `SessionService`. Transaction approximation:
+  compensating deletes replace `runWithTransaction` (registered
+  limitation; a real adapter must provide transactions). Deferred:
+  HTTP transport (Phase 4-5), verification-email send seam (Phase 7).
 
 - **Phase 2 — Accounts & credential storage (implemented, awaiting
   review).** Issue #6. Delivered: `Account` model with the verified
