@@ -19,8 +19,10 @@ pub enum AuthlyError {
     #[error("credential or token is expired")]
     Expired,
 
-    /// The presented credentials are invalid.
-    #[error("invalid credentials")]
+    /// The presented credentials are invalid; unknown email, absent
+    /// credential, absent stored hash, and wrong password all map here
+    /// (upstream `INVALID_EMAIL_OR_PASSWORD`, 401).
+    #[error("Invalid email or password")]
     InvalidCredentials,
 
     /// The storage backend reported an error.
