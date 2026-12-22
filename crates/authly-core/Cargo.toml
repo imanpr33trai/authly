@@ -18,6 +18,8 @@ uuid.workspace = true
 # Unicode NFC normalization for email comparison (same crate as the
 # crypto NFKC path; pure Rust, rust-lang maintained).
 unicode-normalization.workspace = true
+# Email-format validation ported from zod's grammar (maintained engine).
+regex.workspace = true
 
 [dev-dependencies]
 serde_json = "1"

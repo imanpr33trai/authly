@@ -52,4 +52,41 @@ pub enum AuthlyError {
     /// (upstream throws on ambiguous `(providerId, accountId)` matches).
     #[error("ambiguous match: {0}")]
     Ambiguous(String),
+
+    // ---- Email/password flow errors; Display strings match upstream
+    // messages (inline objects or BASE_ERROR_CODES in
+    // packages/core/src/error/codes.ts) so the future HTTP layer can map
+    // code + status 1:1. ----
+    /// Sign-up attempted while disabled (upstream
+    /// `EMAIL_PASSWORD_SIGN_UP_DISABLED`, 400).
+    #[error("Email and password sign up is not enabled")]
+    EmailPasswordSignUpDisabled,
+
+    /// Sign-in attempted while disabled (upstream
+    /// `EMAIL_PASSWORD_DISABLED`, 400).
+    #[error("Email and password is not enabled")]
+    EmailPasswordDisabled,
+
+    /// Email failed format validation (upstream `INVALID_EMAIL`, 400).
+    #[error("Invalid email")]
+    InvalidEmail,
+
+    /// Sign-up hit an existing email in default mode (upstream
+    /// `USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL`, 422).
+    #[error("User already exists. Use another email.")]
+    UserAlreadyExists,
+
+    /// User creation failed (upstream `FAILED_TO_CREATE_USER`, 422).
+    #[error("Failed to create user")]
+    FailedToCreateUser,
+
+    /// Session creation failed (upstream `FAILED_TO_CREATE_SESSION`,
+    /// 400 on sign-up, 401 on sign-in).
+    #[error("Failed to create session")]
+    FailedToCreateSession,
+
+    /// Credentials verified but the email is not verified (upstream
+    /// `EMAIL_NOT_VERIFIED`, 403).
+    #[error("Email not verified")]
+    EmailNotVerified,
 }

@@ -127,15 +127,15 @@ linking and account `authly-db`   (model, repository,
 operations   credential service;
    HTTP layer pending)
 
-CORE-004 Email/password signup Signup `auth-core`, P0 Not started
-endpoint, `auth-api`  
-validation,  
-hooks, tests
+CORE-004 Email/password signup Signup `authly-core`, P0 Implemented
+endpoint, `authly-api`   (application
+validation,   service; HTTP
+hooks, tests   layer pending)
 
-CORE-005 Email/password signin Signin `auth-core`, P0 Not started
-endpoint, `auth-api`  
-credential  
-verification,  
+CORE-005 Email/password signin Signin `authly-core`, P0 Implemented
+endpoint, `authly-api`   (application
+credential   service; HTTP
+verification,   layer pending)
 tests
 
 CORE-006 Password hashing and Password `authly-crypto` P0 Intentional

@@ -76,6 +76,13 @@ impl<R: SessionRepository, C: Clock> SessionService<R, C> {
         }
     }
 
+    /// Current Unix time from the configured clock. Exposed so composed
+    /// flows timestamp records consistently with the session service.
+    #[must_use]
+    pub fn clock_now(&self) -> i64 {
+        self.clock.now_unix()
+    }
+
     /// Creates and persists a new session for `user_id`.
     ///
     /// The expiry is `now + DONT_REMEMBER_EXPIRY_SECS` for

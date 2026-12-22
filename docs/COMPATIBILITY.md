@@ -478,6 +478,14 @@ by findOne; findAccountByKey by first-match; ambiguous ambiguous tests pending
 throws on >1 match keys throw (same intent
 as upstream findAccountByKey)
 
+COMPAT-005 Sign-up wraps the Compensating deletes Negative: not Negative Open, `implemented` (Phase 3);
+whole flow in approximate atomic; two accepted until a must be replaced by
+runWithTransaction upstream's rollback operations can persistent adapter real transactions in
+(delete of user/account interleave (e.g. a with conformance Phase 6; compensation
+on session failure) concurrent duplicate suite verifies tests the failure
+email) between user atomicity paths
+create and compensation
+
 -----------------------------------------------------------------------
 
 The example-only row was removed once real entries replaced it.
