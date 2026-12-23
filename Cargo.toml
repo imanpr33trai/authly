@@ -4,6 +4,7 @@ members = [
     "crates/authly-core",
     "crates/authly-crypto",
     "crates/authly-db",
+    "crates/authly-api",
 ]
 
 [workspace.package]
@@ -49,6 +50,11 @@ sha2 = { version = "0.11.3", default-features = false }
 unicode-normalization = { version = "0.1.26", default-features = false }
 # Maintained regex engine for the ported zod email-grammar validator.
 regex = { version = "1.13.2", default-features = false, features = ["std", "perf"] }
+# HMAC-SHA256 for the ported signed-cookie format (RustCrypto; same family
+# as sha2, already a dependency).
+hmac = { version = "0.13.0", default-features = false }
+# encodeURIComponent-compatible percent encoding for cookie values.
+percent-encoding = "2.3.2"
 
 [package]
 name = "authly"
@@ -62,6 +68,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+authly-api = { path = "crates/authly-api", version = "0.1.0" }
 authly-core = { path = "crates/authly-core", version = "0.1.0" }
 authly-crypto = { path = "crates/authly-crypto", version = "0.1.0" }
 authly-db = { path = "crates/authly-db", version = "0.1.0" }

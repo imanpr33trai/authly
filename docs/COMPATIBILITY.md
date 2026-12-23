@@ -486,6 +486,14 @@ on session failure) concurrent duplicate suite verifies tests the failure
 email) between user atomicity paths
 create and compensation
 
+COMPAT-006 Signed-cookie HMAC WebCrypto subtle.verify authly_crypto::secure_compare Positive: strictly Closed, `implemented` (Phase 4)
+comparison verify (timing profile constant-time compare constant-time; differential
+unspecified) over WebCrypto tests pending
+
+COMPAT-007 Cookie name prefix `better-auth.session_token` `authly.session_token` Product identity; None Open, provisional (same as
+(+ `__Secure-` when (+ `__Secure-` when secure) (name is not a COMPAT-003; revisit with
+secure) security control) deployment)
+
 -----------------------------------------------------------------------
 
 The example-only row was removed once real entries replaced it.

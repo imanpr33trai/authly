@@ -1,0 +1,21 @@
+[package]
+name = "authly-api"
+description = "Framework-neutral API foundation for Authly: cookie transport (signed values, Set-Cookie serialization) and error-to-status mapping"
+rust-version.workspace = true
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+authly-core = { path = "../authly-core", version = "0.1.0" }
+authly-crypto = { path = "../authly-crypto", version = "0.1.0" }
+base64.workspace = true
+hmac.workspace = true
+percent-encoding.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

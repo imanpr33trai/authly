@@ -69,21 +69,26 @@ Concrete crate names carry the `authly-` prefix.
 
 ### Current implementation status
 
-As of the initial workspace bootstrap, only three crates plus a facade
-exist, and they implement foundation types only:
+As of Phase 4 (cookie transport), five crates exist:
 
-- `authly-core` — domain types (`User`, `Session`), IDs, config, typed
-  errors, `Clock`, and the `UserRepository` / `SessionRepository` contracts.
+- `authly-core` — domain types (`User`, `Session`, `Account`), IDs,
+  config, typed errors, `Clock`, repository contracts, and the session /
+  credential / email-password application services.
 - `authly-crypto` — Argon2id password hashing (OWASP-recommended
-  minimum parameters), CSPRNG token generation, constant-time comparison.
+  minimum parameters, NFKC-normalized inputs), CSPRNG token generation,
+  session-token hashing, constant-time comparison.
 - `authly-db` — in-memory, test-only implementations of the repository
   contracts. No database driver is wired up.
-- `authly` (facade) — re-exports the three crates.
+- `authly-api` — framework-neutral transport contracts: the ported
+  signed-cookie format, Set-Cookie serialization/parsing, session-cookie
+  resolution, and the error-to-status mapping table (better-call
+  parity). Endpoint registry/dispatch is not here yet.
+- `authly` (facade) — re-exports the four crates.
 
-Not yet implemented: authly-api, authly-plugin, framework integrations,
-database adapters, session/token issuance, and all HTTP endpoints.
-Features listed below in this section are target direction, not current
-state.
+Not yet implemented: authly-plugin, framework integrations, database
+adapters, the endpoint registry and dispatcher, cookie-cache strategies,
+and all HTTP endpoints. Features listed below in this section are
+target direction, not current state.
 
 ### 4.1 `authly-core`
 
