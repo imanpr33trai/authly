@@ -14,7 +14,7 @@
 
 use authly_core::error::AuthlyError;
 
-/// The ported better-call `statusCodes` table (all 51 entries).
+/// The ported better-call `statusCodes` table (all 50 entries).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StatusCode {
@@ -242,59 +242,97 @@ impl StatusCode {
 
 /// An API error ready for transport: the `{message, code}` body shape
 /// plus the resolved status. `code` is `None` for bodies upstream sends
-/// without a code (`fromStatus` bodies, internal fallbacks).
+/// without a code (`fromStatus` bodies).
+///
+/// Internal-class errors (storage, crypto, ambiguous identity) map to a
+/// 500 whose wire body is EMPTY, exactly like upstream's non-`APIError`
+/// fallback; their `message` is retained for server-side logging only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiError {
     /// The upstream error code (e.g. `INVALID_EMAIL`), when present.
     pub code: Option<String>,
-    /// The upstream message string.
+    /// The message. For [`Self::wire_body_json`] == `""` errors this is
+    /// server-side logging material only and must not reach the wire.
     pub message: String,
     /// The resolved HTTP status.
     pub status: StatusCode,
+    /// Whether the `{message, code}` body goes on the wire (`false`
+    /// for internal-class 500s, matching upstream's empty-body
+    /// fallback).
+    pub wire_body: bool,
 }
 
 impl ApiError {
-    /// Serializes the wire body. `code` is omitted when `None`,
-    /// matching upstream's `fromStatus` bodies; `message` is escaped
-    /// minimally (`"` and `\`).
+    /// Serializes the wire body. Empty for internal-class errors
+    /// (`wire_body == false`), matching upstream's non-`APIError`
+    /// fallback. `code` is omitted when `None`, matching upstream's
+    /// `fromStatus` bodies; strings are escaped per RFC 8259
+    /// (`JSON.stringify` semantics, including C0 controls).
     #[must_use]
-    pub fn body_json(&self) -> String {
-        let mut out = String::from("{\"message\":\"");
-        for ch in self.message.chars() {
-            match ch {
-                '"' => out.push_str("\\\""),
-                '\\' => out.push_str("\\\\"),
-                _ => out.push(ch),
-            }
+    pub fn wire_body_json(&self) -> String {
+        if !self.wire_body {
+            return String::new();
         }
+        let mut out = String::from("{\"message\":\"");
+        json_escape_into(&mut out, &self.message);
         out.push('"');
         if let Some(code) = &self.code {
             out.push_str(",\"code\":\"");
-            out.push_str(code);
+            json_escape_into(&mut out, code);
             out.push('"');
         }
         out.push('}');
         out
     }
+
+    /// Deprecated alias retained for readability; identical to
+    /// [`Self::wire_body_json`].
+    #[must_use]
+    pub fn body_json(&self) -> String {
+        self.wire_body_json()
+    }
+}
+
+/// Escapes a string per RFC 8259: `"` and `\\` backslash-escaped,
+/// C0 controls via the short forms and `\u00XX` otherwise.
+fn json_escape_into(out: &mut String, value: &str) {
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{000C}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
 }
 
 fn internal(message: impl Into<String>) -> ApiError {
-    // Upstream's non-APIError fallback is an empty-body 500; the adapter
-    // decides whether to emit the empty body (fidelity) or this message
-    // for logging. Code stays None.
+    // Upstream's non-APIError fallback is an EMPTY-BODY 500; the
+    // message stays available for server-side logging only.
     ApiError {
         code: None,
         message: message.into(),
         status: StatusCode::InternalServerError,
+        wire_body: false,
     }
 }
 
 /// Maps a sign-up domain error to its upstream status and code.
 ///
 /// Statuses verified in `sign-up.ts` at the pinned commit: gates and
-/// validation are 400 `BAD_REQUEST`; the duplicate-email error and
-/// user-creation failure are 422 `UNPROCESSABLE_ENTITY`; the sign-up
-/// session failure is 400.
+/// validation are 400 `BAD_REQUEST`; the duplicate-email error and the
+/// thrown user-creation failure are 422 `UNPROCESSABLE_ENTITY` (a
+/// hook-cancelled or falsy creation can instead surface 400 via the
+/// re-thrown `BAD_REQUEST` `FAILED_TO_CREATE_USER` — Authly's storage
+/// failures map to the 422 throw path); the sign-up session failure is
+/// 400.
 #[must_use]
 pub fn map_sign_up_error(error: &AuthlyError) -> ApiError {
     match error {
@@ -302,6 +340,7 @@ pub fn map_sign_up_error(error: &AuthlyError) -> ApiError {
             code: Some("EMAIL_PASSWORD_SIGN_UP_DISABLED".to_owned()),
             message: "Email and password sign up is not enabled".to_owned(),
             status: StatusCode::BadRequest,
+            wire_body: true,
         },
         AuthlyError::InvalidEmail => simple("INVALID_EMAIL", "Invalid email"),
         AuthlyError::InvalidPassword => simple("INVALID_PASSWORD", "Invalid password"),
@@ -311,16 +350,19 @@ pub fn map_sign_up_error(error: &AuthlyError) -> ApiError {
             code: Some("USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL".to_owned()),
             message: "User already exists. Use another email.".to_owned(),
             status: StatusCode::UnprocessableEntity,
+            wire_body: true,
         },
         AuthlyError::FailedToCreateUser => ApiError {
             code: Some("FAILED_TO_CREATE_USER".to_owned()),
             message: "Failed to create user".to_owned(),
             status: StatusCode::UnprocessableEntity,
+            wire_body: true,
         },
         AuthlyError::FailedToCreateSession => ApiError {
             code: Some("FAILED_TO_CREATE_SESSION".to_owned()),
             message: "Failed to create session".to_owned(),
             status: StatusCode::BadRequest,
+            wire_body: true,
         },
         other => internal(other.to_string()),
     }
@@ -339,6 +381,7 @@ pub fn map_sign_in_error(error: &AuthlyError) -> ApiError {
             code: Some("EMAIL_PASSWORD_DISABLED".to_owned()),
             message: "Email and password is not enabled".to_owned(),
             status: StatusCode::BadRequest,
+            wire_body: true,
         },
         AuthlyError::InvalidEmail => simple("INVALID_EMAIL", "Invalid email"),
         AuthlyError::InvalidPassword => simple("INVALID_PASSWORD", "Invalid password"),
@@ -348,16 +391,19 @@ pub fn map_sign_in_error(error: &AuthlyError) -> ApiError {
             code: Some("INVALID_EMAIL_OR_PASSWORD".to_owned()),
             message: "Invalid email or password".to_owned(),
             status: StatusCode::Unauthorized,
+            wire_body: true,
         },
         AuthlyError::EmailNotVerified => ApiError {
             code: Some("EMAIL_NOT_VERIFIED".to_owned()),
             message: "Email not verified".to_owned(),
             status: StatusCode::Forbidden,
+            wire_body: true,
         },
         AuthlyError::FailedToCreateSession => ApiError {
             code: Some("FAILED_TO_CREATE_SESSION".to_owned()),
             message: "Failed to create session".to_owned(),
             status: StatusCode::Unauthorized,
+            wire_body: true,
         },
         other => internal(other.to_string()),
     }
@@ -368,6 +414,7 @@ fn simple(code: &str, message: &str) -> ApiError {
         code: Some(code.to_owned()),
         message: message.to_owned(),
         status: StatusCode::BadRequest,
+        wire_body: true,
     }
 }
 
@@ -406,14 +453,107 @@ mod tests {
     fn wire_body_shape_omits_absent_code() {
         let with_code = simple("INVALID_EMAIL", "Invalid email");
         assert_eq!(
-            with_code.body_json(),
+            with_code.wire_body_json(),
             "{\"message\":\"Invalid email\",\"code\":\"INVALID_EMAIL\"}"
         );
+    }
+
+    #[test]
+    fn internal_errors_have_an_empty_wire_body() {
+        // Upstream's non-APIError fallback is an empty-body 500; the
+        // internal message must never reach the wire.
         let internal_err = internal("backend exploded");
+        assert_eq!(internal_err.wire_body_json(), "");
+        assert_eq!(internal_err.status.as_u16(), 500);
+        // The message remains for server-side logging only.
+        assert_eq!(internal_err.message, "backend exploded");
+    }
+
+    #[test]
+    fn wire_body_escapes_c0_controls_per_rfc8259() {
+        let mut error =
+            map_sign_up_error(&AuthlyError::Store("db\r\nfailure\t\u{0}\u{1F}".to_owned()));
+        // Internal class: flip to a public error to exercise escaping.
+        error.wire_body = true;
+        let body = error.wire_body_json();
+        // No raw control characters may survive.
+        assert!(!body.chars().any(|c| (c as u32) < 0x20), "{body}");
+        assert!(body.contains("\\r\\n"), "{body}");
+        assert!(body.contains("\\t"), "{body}");
+        assert!(body.contains("\\u0000"), "{body}");
+        assert!(body.contains("\\u001f"), "{body}");
+        assert!(body.starts_with("{\"message\":\""));
+        assert!(body.ends_with('}'));
+    }
+
+    #[test]
+    fn status_table_is_complete_against_better_call() {
+        // Golden test over the FULL pinned better-call@1.4.6 statusCodes
+        // table (50 entries, dist/error.mjs:45-96).
+        const TABLE: &[(&str, u16)] = &[
+            ("OK", 200),
+            ("CREATED", 201),
+            ("ACCEPTED", 202),
+            ("NO_CONTENT", 204),
+            ("MULTIPLE_CHOICES", 300),
+            ("MOVED_PERMANENTLY", 301),
+            ("FOUND", 302),
+            ("SEE_OTHER", 303),
+            ("NOT_MODIFIED", 304),
+            ("TEMPORARY_REDIRECT", 307),
+            ("BAD_REQUEST", 400),
+            ("UNAUTHORIZED", 401),
+            ("PAYMENT_REQUIRED", 402),
+            ("FORBIDDEN", 403),
+            ("NOT_FOUND", 404),
+            ("METHOD_NOT_ALLOWED", 405),
+            ("NOT_ACCEPTABLE", 406),
+            ("PROXY_AUTHENTICATION_REQUIRED", 407),
+            ("REQUEST_TIMEOUT", 408),
+            ("CONFLICT", 409),
+            ("GONE", 410),
+            ("LENGTH_REQUIRED", 411),
+            ("PRECONDITION_FAILED", 412),
+            ("PAYLOAD_TOO_LARGE", 413),
+            ("URI_TOO_LONG", 414),
+            ("UNSUPPORTED_MEDIA_TYPE", 415),
+            ("RANGE_NOT_SATISFIABLE", 416),
+            ("EXPECTATION_FAILED", 417),
+            ("I'M_A_TEAPOT", 418),
+            ("MISDIRECTED_REQUEST", 421),
+            ("UNPROCESSABLE_ENTITY", 422),
+            ("LOCKED", 423),
+            ("FAILED_DEPENDENCY", 424),
+            ("TOO_EARLY", 425),
+            ("UPGRADE_REQUIRED", 426),
+            ("PRECONDITION_REQUIRED", 428),
+            ("TOO_MANY_REQUESTS", 429),
+            ("REQUEST_HEADER_FIELDS_TOO_LARGE", 431),
+            ("UNAVAILABLE_FOR_LEGAL_REASONS", 451),
+            ("INTERNAL_SERVER_ERROR", 500),
+            ("NOT_IMPLEMENTED", 501),
+            ("BAD_GATEWAY", 502),
+            ("SERVICE_UNAVAILABLE", 503),
+            ("GATEWAY_TIMEOUT", 504),
+            ("HTTP_VERSION_NOT_SUPPORTED", 505),
+            ("VARIANT_ALSO_NEGOTIATES", 506),
+            ("INSUFFICIENT_STORAGE", 507),
+            ("LOOP_DETECTED", 508),
+            ("NOT_EXTENDED", 510),
+            ("NETWORK_AUTHENTICATION_REQUIRED", 511),
+        ];
         assert_eq!(
-            internal_err.body_json(),
-            "{\"message\":\"backend exploded\"}"
+            TABLE.len(),
+            50,
+            "table must match the pinned source exactly"
         );
+        for (name, number) in TABLE {
+            assert_eq!(
+                StatusCode::from_name(name).expect(name).as_u16(),
+                *number,
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -422,6 +562,7 @@ mod tests {
             code: None,
             message: "quote \" and backslash \\".to_owned(),
             status: StatusCode::BadRequest,
+            wire_body: true,
         };
         // Escaped output: quote \" and backslash \\
         assert!(error.body_json().contains("quote \\\" and backslash \\\\"));

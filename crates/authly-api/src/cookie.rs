@@ -98,6 +98,11 @@ pub enum CookieError {
     /// `Max-Age` exceeds the RFC 6266bis 400-day cap (upstream throws).
     #[error("cookie Max-Age must not exceed 400 days (34560000 seconds), got {0}")]
     MaxAgeTooLarge(i64),
+    /// An empty secret was supplied. Upstream fails closed here too:
+    /// WebCrypto `importKey` with a zero-length key throws on BOTH the
+    /// sign and verify paths.
+    #[error("cookie secret must not be empty")]
+    EmptySecret,
 }
 
 /// The unescaped set of `encodeURIComponent`: `A-Z a-z 0-9 - _ . ! ~ *
@@ -120,13 +125,24 @@ pub fn percent_encode_component(value: &str) -> String {
 }
 
 /// Decodes percent-encoded input with upstream's fail-open semantics:
-/// JS `decodeURIComponent` throws on invalid escapes and on invalid
-/// UTF-8; better-call's `tryDecode` then returns the RAW string. Only
-/// strings containing `%` are decoded at all.
+/// JS `decodeURIComponent` throws on ANY invalid escape (a `%` not
+/// followed by two hex digits) and on invalid UTF-8; better-call's
+/// `tryDecode` then returns the RAW string — the whole value, never a
+/// partial decode. Only strings containing `%` are decoded at all.
 #[must_use]
 pub fn try_decode_component(value: &str) -> String {
     if !value.contains('%') {
         return value.to_owned();
+    }
+    let bytes = value.as_bytes();
+    for (i, b) in bytes.iter().enumerate() {
+        if *b == b'%'
+            && (!bytes.get(i + 1).is_some_and(|h| h.is_ascii_hexdigit())
+                || !bytes.get(i + 2).is_some_and(|l| l.is_ascii_hexdigit()))
+        {
+            // Malformed escape anywhere -> the whole value stays raw.
+            return value.to_owned();
+        }
     }
     percent_decode_str(value)
         .decode_utf8()
@@ -184,13 +200,17 @@ pub fn parse_signed_cookie(encoded_value: &str) -> Option<ParsedSignedCookie<'_>
 // trait. The invariant is documented here, so the single `expect` is
 // allowed (clippy::expect_used).
 #[allow(clippy::expect_used)]
-#[must_use]
-pub fn sign_cookie_value(value: &str, secret: &str) -> String {
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
-        .expect("HMAC accepts any key length, including empty");
+pub fn sign_cookie_value(value: &str, secret: &str) -> Result<String, CookieError> {
+    // Upstream fails closed on an empty secret (importKey throws on the
+    // sign path).
+    if secret.is_empty() {
+        return Err(CookieError::EmptySecret);
+    }
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC accepts any non-empty key");
     mac.update(value.as_bytes());
     let signature = STANDARD.encode(mac.finalize().into_bytes());
-    percent_encode_component(&format!("{value}.{signature}"))
+    Ok(percent_encode_component(&format!("{value}.{signature}")))
 }
 
 /// Verifies a percent-decoded signed cookie value against a secret:
@@ -203,6 +223,11 @@ pub fn sign_cookie_value(value: &str, secret: &str) -> String {
 #[allow(clippy::expect_used)]
 #[must_use]
 pub fn verify_signed_cookie(encoded_value: &str, secret: &str) -> SignedCookieValue {
+    // Upstream fails closed on an empty secret (importKey throws on the
+    // verify path, aborting the request); here it can never verify.
+    if secret.is_empty() {
+        return SignedCookieValue::InvalidSignature;
+    }
     let Some(parsed) = parse_signed_cookie(encoded_value) else {
         return SignedCookieValue::Missing;
     };
@@ -269,10 +294,14 @@ pub fn serialize_cookie(
         }
     }
     if let Some(domain) = &resolved.domain {
-        out.push_str(&format!("; Domain={domain}"));
+        if !domain.is_empty() {
+            out.push_str(&format!("; Domain={domain}"));
+        }
     }
     if let Some(path) = &resolved.path {
-        out.push_str(&format!("; Path={path}"));
+        if !path.is_empty() {
+            out.push_str(&format!("; Path={path}"));
+        }
     }
     if resolved.http_only {
         out.push_str("; HttpOnly");
@@ -305,7 +334,7 @@ pub fn serialize_signed_cookie(
     // percent-encodes) passed straight to serializeCookieValue — NO
     // second encoding. serialize_cookie re-encodes, so inline the
     // attribute rendering here with the already-encoded value.
-    let encoded_value = sign_cookie_value(value, secret);
+    let encoded_value = sign_cookie_value(value, secret)?;
     if let Some(max_age) = options.max_age_secs {
         if max_age > MAX_COOKIE_AGE_SECS {
             return Err(CookieError::MaxAgeTooLarge(max_age));
@@ -321,10 +350,14 @@ pub fn serialize_signed_cookie(
         }
     }
     if let Some(domain) = &resolved.domain {
-        out.push_str(&format!("; Domain={domain}"));
+        if !domain.is_empty() {
+            out.push_str(&format!("; Domain={domain}"));
+        }
     }
     if let Some(path) = &resolved.path {
-        out.push_str(&format!("; Path={path}"));
+        if !path.is_empty() {
+            out.push_str(&format!("; Path={path}"));
+        }
     }
     if resolved.http_only {
         out.push_str("; HttpOnly");
@@ -382,8 +415,17 @@ pub fn parse_cookie_header(header: &str) -> Vec<(String, String)> {
         let key = header[index..eq].trim().to_owned();
         if !cookies.iter().any(|(existing, _)| *existing == key) {
             let raw = header[eq + 1..end].trim();
-            let value = if raw.starts_with('"') && raw.len() >= 2 && raw.ends_with('"') {
+            // Upstream strips the first AND last character of ANY value
+            // starting with a quote (JS slice(1, -1)); a lone quote
+            // yields the empty string. Verified against better-call
+            // cookies.mjs: `if (val.codePointAt(0) === 34) val =
+            // val.slice(1, -1)`.
+            let value = if raw.starts_with('"') && raw.len() >= 2 {
+                // JS slice(1, -1): first and last characters stripped.
                 &raw[1..raw.len() - 1]
+            } else if raw.starts_with('"') {
+                // A lone quote: slice(1, -1) of one char is empty.
+                ""
             } else {
                 raw
             };
@@ -514,7 +556,7 @@ mod tests {
 
     #[test]
     fn signed_value_round_trip_verifies() {
-        let signed = sign_cookie_value("abc123token", SECRET);
+        let signed = sign_cookie_value("abc123token", SECRET).unwrap();
         // The wire value is percent-encoded: '=' and '+' appear as %XX.
         assert!(signed.contains("%3D") || signed.contains("%2B") || signed.contains("%2F"));
         let decoded = try_decode_component(&signed);
@@ -526,7 +568,7 @@ mod tests {
 
     #[test]
     fn tampered_value_invalidates_signature() {
-        let signed = sign_cookie_value("abc123token", SECRET);
+        let signed = sign_cookie_value("abc123token", SECRET).unwrap();
         let decoded = try_decode_component(&signed);
         // Flip a payload byte: same format, wrong signature.
         let (payload, sig) = decoded.rsplit_once('.').unwrap();
@@ -544,7 +586,7 @@ mod tests {
 
     #[test]
     fn wrong_secret_invalidates_signature() {
-        let signed = sign_cookie_value("abc123token", SECRET);
+        let signed = sign_cookie_value("abc123token", SECRET).unwrap();
         let decoded = try_decode_component(&signed);
         assert_eq!(
             verify_signed_cookie(&decoded, "wrong-secret"),
@@ -589,8 +631,98 @@ mod tests {
     }
 
     #[test]
+    fn signed_value_matches_the_golden_hmac_vector() {
+        // Cross-checked against Python: HMAC-SHA256("test-secret-key",
+        // "abc123token"), std base64 = "7FG80fO5tlDOy+z/5EwnlblfiE6Aas2MrSDNU2m6lwY="
+        // -> '+' '/' '=' percent-encoded.
+        assert_eq!(
+            sign_cookie_value("abc123token", SECRET).unwrap(),
+            "abc123token.7FG80fO5tlDOy%2Bz%2F5EwnlblfiE6Aas2MrSDNU2m6lwY%3D"
+        );
+    }
+
+    #[test]
+    fn empty_secret_fails_closed_like_upstream() {
+        // Upstream importKey throws on a zero-length key on BOTH paths.
+        assert_eq!(sign_cookie_value("abc", ""), Err(CookieError::EmptySecret));
+        let signed = sign_cookie_value("abc", SECRET).unwrap();
+        let decoded = try_decode_component(&signed);
+        assert_eq!(
+            verify_signed_cookie(&decoded, ""),
+            SignedCookieValue::InvalidSignature,
+            "an empty secret can never verify"
+        );
+    }
+
+    #[test]
+    fn signature_plus_and_slash_survive_the_wire_round_trip() {
+        // Find a value whose signature contains '+' and '/'; the golden
+        // vector already covers one such signature, but assert the
+        // decode path explicitly.
+        let signed = sign_cookie_value("abc123token", SECRET).unwrap();
+        assert!(signed.contains("%2B") && signed.contains("%2F"), "{signed}");
+        let decoded = try_decode_component(&signed);
+        assert_eq!(
+            verify_signed_cookie(&decoded, SECRET),
+            SignedCookieValue::Verified("abc123token".to_owned())
+        );
+    }
+
+    #[test]
+    fn max_age_boundary_exactly_400_days_is_accepted() {
+        let cookie = serialize_cookie(
+            "c",
+            "v",
+            &CookieOptions {
+                max_age_secs: Some(MAX_COOKIE_AGE_SECS),
+                ..CookieOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(cookie.contains("; Max-Age=34560000"), "{cookie}");
+        // And the signed path also enforces the cap.
+        assert!(
+            serialize_signed_cookie(
+                "c",
+                "v",
+                SECRET,
+                &CookieOptions {
+                    max_age_secs: Some(MAX_COOKIE_AGE_SECS + 1),
+                    ..CookieOptions::default()
+                },
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn quote_stripping_matches_upstream_unbalanced_quotes() {
+        // Verified against better-call cookies.mjs: any value starting
+        // with '"' has its first AND last character stripped.
+        let unbalanced = parse_cookie_header("a=\"foo");
+        assert_eq!(unbalanced[0].1, "fo");
+        let lone = parse_cookie_header("a=\"");
+        assert_eq!(lone[0].1, "");
+    }
+
+    #[test]
+    fn empty_domain_and_path_are_omitted_like_upstream_truthy_checks() {
+        let cookie = serialize_cookie(
+            "c",
+            "v",
+            &CookieOptions {
+                domain: Some(String::new()),
+                path: Some(String::new()),
+                ..CookieOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(cookie, "c=v");
+    }
+
+    #[test]
     fn signature_is_44_std_base64_chars_ending_in_equals() {
-        let signed = sign_cookie_value("x", SECRET);
+        let signed = sign_cookie_value("x", SECRET).unwrap();
         let decoded = try_decode_component(&signed);
         let (_, sig) = decoded.rsplit_once('.').unwrap();
         assert_eq!(sig.len(), 44);

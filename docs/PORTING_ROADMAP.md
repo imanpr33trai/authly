@@ -317,7 +317,6 @@ pick the highest-value phase whose dependencies are all `implemented`.
 Record blocked/deferred rationale in section 4.
 
 ## 8. Phase log
-## 8. Phase log
 
 - **Phase 4 — Cookie transport & error mapping (implemented, awaiting
   review).** Delivered: the `authly-api` crate with the exact ported
@@ -332,23 +331,6 @@ Record blocked/deferred rationale in section 4.
   session-failure asymmetry). New deps: `hmac` 0.13, `percent-encoding`
   2.3.2. Deferred: endpoint registry/dispatch (Phase 5), cookie-cache
   strategies + chunking (Phase 7), framework adapters.
-## 8. Phase log
-## 8. Phase log
-
-- **Phase 4 — Cookie transport & error mapping (implemented, awaiting
-  review).** Delivered: the `authly-api` crate with the exact ported
-  signed-cookie format (HMAC-SHA256, std base64, tri-state verification
-  incl. the 44-char format gate), `Set-Cookie` serialization with
-  upstream attribute order/casing/caps, request parsing, session-cookie
-  naming (`authly.session_token`, `__Secure-` prefix rules) and
-  attribute resolution (secure resolution order, dont-remember
-  browser-session cookies), deletion semantics, and the API error
-  model (full better-call `statusCodes` table, `{message, code}` body
-  shape, per-flow status mappings incl. the sign-up 400 vs sign-in 401
-  session-failure asymmetry). New deps: `hmac` 0.13, `percent-encoding`
-  2.3.2. Deferred: endpoint registry/dispatch (Phase 5), cookie-cache
-  strategies + chunking (Phase 7), framework adapters.
-
 - **Phase 3 — Email/password authentication services (implemented,
   awaiting review).** Delivered: `EmailPasswordService` with the
   verified upstream execution order for sign-up and sign-in,
