@@ -27,10 +27,24 @@ dependencies = [
 name = "authly"
 version = "0.1.0"
 dependencies = [
+ "authly-api",
  "authly-core",
  "authly-crypto",
  "authly-db",
  "tokio",
+]
+
+[[package]]
+name = "authly-api"
+version = "0.1.0"
+dependencies = [
+ "authly-core",
+ "authly-crypto",
+ "base64",
+ "hmac",
+ "percent-encoding",
+ "sha2",
+ "thiserror",
 ]
 
 [[package]]
@@ -190,6 +204,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hmac"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
+dependencies = [
+ "digest",
+]
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -236,6 +259,12 @@ dependencies = [
  "getrandom",
  "phc",
 ]
+
+[[package]]
+name = "percent-encoding"
+version = "2.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "phc"

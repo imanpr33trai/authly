@@ -168,9 +168,11 @@ revoke `authly-db`   (domain
 operations   service; HTTP
    layer pending)
 
-CORE-011 Cookie generation and Cookie `auth-api`, P0 Not started
-parsing utilities and framework  
-tests adapters
+CORE-011 Cookie generation and Cookie `authly-api`, P0 Implemented
+parsing utilities and framework   (format verified
+tests adapters   from pinned
+   better-call source;
+   HTTP surface pending)
 
 CORE-012 Email verification Verification `auth-core`, P1 Not started
 endpoints, `auth-db`,  

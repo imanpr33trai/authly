@@ -5,6 +5,9 @@
 //! Rust. This crate is a facade that re-exports the workspace crates under
 //! one namespace:
 //!
+//! - [`api`] — framework-neutral transport contracts: cookie transport
+//!   (signed values, Set-Cookie serialization, parsing) and the
+//!   error-to-status mapping table.
 //! - [`core`] — framework-independent domain types, configuration, errors,
 //!   and repository contracts.
 //! - [`crypto`] — Argon2id password hashing, secure token generation, and
@@ -16,6 +19,7 @@
 //! to change; no Better Auth compatibility is claimed yet.
 #![forbid(unsafe_code)]
 
+pub use authly_api as api;
 pub use authly_core as core;
 pub use authly_crypto as crypto;
 pub use authly_db as db;

@@ -135,6 +135,49 @@ dependency graph and phase definitions.
 - Sign-up duplicate email: default 422 `USER_ALREADY_EXISTS…`; with
   email verification required, an opaque success with a synthetic user
   is returned instead (password hashed for timing).
+
+### 3.3 Cookie transport (verified against better-call@1.4.6 + upstream)
+
+Ground truth: the lockfile-pinned `better-call@1.4.6` tarball was read
+from the npm registry (`dist/crypto.mjs`, `cookies.mjs`, `context.mjs`,
+`utils.mjs`) and upstream `packages/better-auth/src/cookies/` at the
+pinned commit.
+
+- **Signed-value format**: `encodeURIComponent(value + "." +
+  base64std(HMAC-SHA256(value, UTF-8 secret)))` — standard padded
+  base64 (44 chars ending `=` for a 32-byte tag); `.` is not encoded;
+  `+ / =` become `%2B %2F %3D`.
+- **Verification tri-state** (`getSignedCookie`): `null` when absent,
+  when there is no dot at position >= 1, or when the signature is not
+  exactly 44 chars ending `=` (wrong-format signatures are treated as
+  *not a signed cookie*); `false` when the HMAC fails or the signature
+  is undecodable base64 (`atob` catch); the payload when verified.
+  The wire value is percent-DECODED before splitting (parse-time
+  `tryDecode` fails open to the raw string).
+- **Set-Cookie serialization order**: `name=value; Max-Age=N;
+  Domain=…; Path=…; HttpOnly; Secure; SameSite=X; Partitioned`
+  (capitalized SameSite, `Max-Age` floored, only for values >= 0,
+  throws above the 400-day cap of 34,560,000 s; no `Expires` is ever
+  emitted by auth paths).
+- **Name enforcement** (`resolveCookie`): `__Host-` forces
+  `Secure` + `Path=/` and drops `Domain`; `__Secure-` forces `Secure`;
+  `SameSite=None` or `Partitioned` force `Secure`.
+- **Request parsing** (`parseCookies`): first occurrence of a name
+  wins; keys/values trimmed; one pair of surrounding quotes stripped;
+  `tryDecode` per value.
+- **Secure resolution order** (`createCookieGetter`): explicit
+  `advanced.useSecureCookies` → base-URL protocol → production
+  fallback. The `__Secure-` prefix is applied to the name iff secure.
+- **Deletion** (`expireCookie`): empty value + `Max-Age=0` with the
+  original attributes preserved; no `Expires`.
+- **Legacy fallback**: reads accept `${prefix}-${name}` (hyphen) when
+  `${prefix}.${name}` is absent; an EMPTY `__Secure-` value shadows a
+  non-empty dot-name value (upstream `??` semantics, pinned by tests).
+- Signed-cookie HMAC is single-secret upstream (`secrets[0]`); secret
+  rotation exists at instance construction, not at this layer.
+- Cookie-cache (`session_data`), chunking, and the compact/JWT/JWE
+  cache strategies are deferred (Phase 7+); they require byte-exact
+  JSON re-serialization for the compact strategy.
 - Sign-up execution order (verified, `sign-up.ts`): gate →
   `z.email()` grammar (ASCII-only local parts) → password presence →
   min-then-max policy → duplicate lookup → hash → create user
@@ -174,14 +217,14 @@ reference [FEATURE_MAPPING.md](FEATURE_MAPPING.md).
 | CORE-007 | Session creation + persistence | `db/internal-adapter.ts` `createSession` | `authly-core`, `authly-db` | token generation, token-at-rest hashing, clock, session repo | high | creation defaults, dont-remember expiry, hashed lookup | `implemented` | Phase 1, #4 |
 | CORE-009 | Session expiration rules | `api/routes/session.ts` expiry check | `authly-core`, `authly-db` | clock | high | strict `<` boundary regression, expired-cleanup | `implemented` (strict `<` boundary fixed with regression test) | Phase 1, #4 |
 | CORE-010 | Session revocation/sign-out semantics | `api/routes/sign-out.ts`, `revoke-*` | `authly-core`, `authly-db` | session repo, ownership check | high | revoke own only, unknown-token success, revoke-all | `implemented` (domain service; HTTP surface later) | Phase 1, #4 |
-| CORE-011 | Cookie generation/parsing (domain-level) | `cookies/index.ts` | `authly-core` (+ adapters later) | signed-cookie format, config | high | attributes, signed value roundtrip, prefix rules | `blocked` (signed-cookie format lives in non-vendored `better-call`; needs format research or divergence decision) | Phase 4 |
+| CORE-011 | Cookie generation/parsing (domain-level) | `cookies/index.ts` + better-call@1.4.6 dist | `authly-api` (+ adapters later) | signed-cookie format, config | high | attributes, signed value roundtrip, prefix rules, tamper | `implemented` (format verified from the pinned dependency source; HTTP surface pending) | Phase 4 |
 | CORE-003 | Account model + identity linking | `packages/core/src/db/schema/account.ts`, `internal-adapter.ts` `linkAccount` | `authly-core`, `authly-db` | user model | medium | providerId="credential" semantics, duplicate rules | `implemented` (model, repository, credential service) | Phase 2, #6 |
 | CORE-004 | Email/password sign-up | `api/routes/sign-up.ts` | `authly-core` service + `authly-api` | account model, password policy, session issuance, email normalization | high | validation order, duplicate modes incl. synthetic-user, error codes | `implemented` (application service; HTTP layer pending) | Phase 3 |
 | CORE-005 | Email/password sign-in | `api/routes/sign-in.ts` | `authly-core` service + `authly-api` | account lookup, password verify, session issuance | high | uniform error incl. dummy-hash timing path, max-only policy | `implemented` (application service; HTTP layer pending) | Phase 3 |
 | CORE-008 | Current session retrieval | `api/routes/session.ts` `getSession` | `authly-core` + `authly-api` | session validation, refresh policy | medium | null-on-invalid, refresh throttle, cache-control | `blocked` (needs API layer) | Phase 3 |
 | CORE-001 | Auth instance construction/config | `auth/`, `context/create-context.ts` | `authly` facade | most core services | low | config defaults, builder | `not_started` | Phase 3+ |
 | — | Application services layer (use cases over repos) | internal adapters | `authly-core` | Phase 1 services | medium | per service | `in_progress` (SessionService done; credential services in Phase 2/3) | Phase 1+ |
-| — | HTTP API contracts + dispatch | `api/`, better-call | `authly-api` | services, cookie handling | high | route registry, error mapping | `not_started` | Phase 3 |
+| — | HTTP API contracts + dispatch | `api/`, better-call | `authly-api` | services, cookie handling | high | route registry, error mapping | `in_progress` (error/status mapping table implemented; registry + dispatch pending) | Phase 4/5 |
 | — | Framework adapter (Axum first) | `integrations/` | `authly-axum` | `authly-api` | medium | request/response translation | `not_started` | Phase 3+ |
 | CORE-012 | Email verification | `api/routes/email-verification.ts` | `authly-core`/`db` | token model (HMAC secret-derived), mail hooks | high | token sign/verify, expiry, replay | `not_started` | Phase 5+ |
 | CORE-013 | Password reset | reset routes | `authly-core`/`db` | token lifecycle, session invalidation | high | single-use tokens, invalidation | `not_started` | Phase 5+ |
@@ -274,8 +317,20 @@ pick the highest-value phase whose dependencies are all `implemented`.
 Record blocked/deferred rationale in section 4.
 
 ## 8. Phase log
-## 8. Phase log
 
+- **Phase 4 — Cookie transport & error mapping (implemented, awaiting
+  review).** Delivered: the `authly-api` crate with the exact ported
+  signed-cookie format (HMAC-SHA256, std base64, tri-state verification
+  incl. the 44-char format gate), `Set-Cookie` serialization with
+  upstream attribute order/casing/caps, request parsing, session-cookie
+  naming (`authly.session_token`, `__Secure-` prefix rules) and
+  attribute resolution (secure resolution order, dont-remember
+  browser-session cookies), deletion semantics, and the API error
+  model (full better-call `statusCodes` table, `{message, code}` body
+  shape, per-flow status mappings incl. the sign-up 400 vs sign-in 401
+  session-failure asymmetry). New deps: `hmac` 0.13, `percent-encoding`
+  2.3.2. Deferred: endpoint registry/dispatch (Phase 5), cookie-cache
+  strategies + chunking (Phase 7), framework adapters.
 - **Phase 3 — Email/password authentication services (implemented,
   awaiting review).** Delivered: `EmailPasswordService` with the
   verified upstream execution order for sign-up and sign-in,
