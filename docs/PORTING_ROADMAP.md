@@ -221,11 +221,11 @@ reference [FEATURE_MAPPING.md](FEATURE_MAPPING.md).
 | CORE-003 | Account model + identity linking | `packages/core/src/db/schema/account.ts`, `internal-adapter.ts` `linkAccount` | `authly-core`, `authly-db` | user model | medium | providerId="credential" semantics, duplicate rules | `implemented` (model, repository, credential service) | Phase 2, #6 |
 | CORE-004 | Email/password sign-up | `api/routes/sign-up.ts` | `authly-core` service + `authly-api` | account model, password policy, session issuance, email normalization | high | validation order, duplicate modes incl. synthetic-user, error codes | `implemented` (application service; HTTP layer pending) | Phase 3 |
 | CORE-005 | Email/password sign-in | `api/routes/sign-in.ts` | `authly-core` service + `authly-api` | account lookup, password verify, session issuance | high | uniform error incl. dummy-hash timing path, max-only policy | `implemented` (application service; HTTP layer pending) | Phase 3 |
-| CORE-008 | Current session retrieval | `api/routes/session.ts` `getSession` | `authly-core` + `authly-api` | session validation, refresh policy | medium | null-on-invalid, refresh throttle, cache-control | `blocked` (needs API layer) | Phase 3 |
+| CORE-008 | Current session retrieval | `api/routes/session.ts` `getSession` | `authly-core` + `authly-api` | session validation, refresh policy | medium | null-on-invalid, refresh throttle, cache-control, needsRefresh | `implemented` (endpoint dispatch; cookie-cache paths pending) | Phase 5 |
 | CORE-001 | Auth instance construction/config | `auth/`, `context/create-context.ts` | `authly` facade | most core services | low | config defaults, builder | `not_started` | Phase 3+ |
 | — | Application services layer (use cases over repos) | internal adapters | `authly-core` | Phase 1 services | medium | per service | `in_progress` (SessionService done; credential services in Phase 2/3) | Phase 1+ |
-| — | HTTP API contracts + dispatch | `api/`, better-call | `authly-api` | services, cookie handling | high | route registry, error mapping | `in_progress` (error/status mapping table implemented; registry + dispatch pending) | Phase 4/5 |
-| — | Framework adapter (Axum first) | `integrations/` | `authly-axum` | `authly-api` | medium | request/response translation | `not_started` | Phase 3+ |
+| — | HTTP API contracts + dispatch | `api/`, better-call | `authly-api` | services, cookie handling | high | route registry, error mapping | `partially compatible` (registry + dispatch + six session endpoints; cookie-cache, origin check, rate limiting, adapters pending) | Phase 4/5 |
+| — | Framework adapter (Axum first) | `integrations/` | `authly-axum` | `authly-api` | medium | request/response translation | `not_started` (deferred: the neutral dispatch layer is fully testable without an adapter; the adapter gets its own justified phase) | Phase 6+ |
 | CORE-012 | Email verification | `api/routes/email-verification.ts` | `authly-core`/`db` | token model (HMAC secret-derived), mail hooks | high | token sign/verify, expiry, replay | `not_started` | Phase 5+ |
 | CORE-013 | Password reset | reset routes | `authly-core`/`db` | token lifecycle, session invalidation | high | single-use tokens, invalidation | `not_started` | Phase 5+ |
 | CORE-014 | Password change | change-password routes | `authly-core`/`db` | credential verify, session policy | high | current-password check, dummy hash | `not_started` | Phase 5+ |
@@ -318,6 +318,32 @@ Record blocked/deferred rationale in section 4.
 
 ## 8. Phase log
 
+- **Phase 5 — Endpoint registry & session endpoints (implemented,
+  awaiting review).** Delivered: the framework-neutral endpoint
+  registry and dispatch in `authly-api` (`EndpointRequest`/
+  `EndpointResponse`, exact `(method, path)` matching, `None` →
+  upstream bare empty-body 404) and the six session endpoints with
+  upstream-verified contracts: get-session (no-store/pragma headers on
+  every branch, 405 without `deferSessionRefresh`, falsy-cookie → 200
+  `null` with no cleanup, expired-row cleanup incl. the defer/GET
+  deferral, refresh-on-read with cookie re-emission, `needsRefresh`
+  only in the deferred GET branch, dont-remember/disableRefresh skips,
+  401 on concurrent-deletion refresh), sign-out (unauthenticated-safe,
+  failure-swallowing, always `{"success":true}`), revoke-session
+  (ownership-checked, no existence oracle, `[body.token] Required`
+  validation, own-token cookie expiry, hook-veto `{"status":false}`
+  re-read), revoke-sessions, revoke-other-sessions (active-only
+  strict filter, bare-500 asymmetry), list-sessions (freshness gate
+  with `freshAge: 0` bypass, strict `>` active filter, always an
+  array). New core methods: `find_by_token`, `revoke_by_id`,
+  `list_active_for_user`, `revoke_others`. New dep: `serde_json`
+  (real dependency of `authly-api` for untrusted body parsing).
+  Registered divergence COMPAT-008 (raw session `token` omitted from
+  responses). 27 endpoint integration tests; 174 workspace tests.
+  Deferred: Axum adapter (own justified phase — the neutral layer is
+  fully testable without it), cookie-cache strategies + chunking,
+  origin check and rate limiting (router-level, adapter phase),
+  `update-session` and the remaining auth endpoints.
 - **Phase 4 — Cookie transport & error mapping (implemented, awaiting
   review).** Delivered: the `authly-api` crate with the exact ported
   signed-cookie format (HMAC-SHA256, std base64, tri-state verification

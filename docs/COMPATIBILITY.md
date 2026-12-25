@@ -494,6 +494,12 @@ COMPAT-007 Cookie name prefix `better-auth.session_token` `authly.session_token`
 (+ `__Secure-` when (+ `__Secure-` when secure) (name is not a COMPAT-003; revisit with
 secure) security control) deployment)
 
+COMPAT-008 `get-session`/`list-sessions` `session.token` present Raw session `token` omitted Positive: raw Open, provisional (Phase 5)
+response session objects from response session tokens never stored; (tokens are never persisted;
+(verified: get-tables.ts only its SHA-256 hash is stored); consumers sign-in still returns the
+default session schema has that read tokens from responses must token once at creation, as
+no `returned: false`). change to the sign-in response. upstream)
+
 -----------------------------------------------------------------------
 
 The example-only row was removed once real entries replaced it.
