@@ -55,6 +55,8 @@ regex = { version = "1.13.2", default-features = false, features = ["std", "perf
 hmac = { version = "0.13.0", default-features = false }
 # encodeURIComponent-compatible percent encoding for cookie values.
 percent-encoding = "2.3.2"
+# Robust JSON parsing/serialization for request bodies and response DTOs.
+serde_json = "1"
 
 [package]
 name = "authly"

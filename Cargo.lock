@@ -40,11 +40,14 @@ version = "0.1.0"
 dependencies = [
  "authly-core",
  "authly-crypto",
+ "authly-db",
  "base64",
  "hmac",
  "percent-encoding",
+ "serde_json",
  "sha2",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]

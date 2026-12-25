@@ -215,6 +215,78 @@ impl<R: SessionRepository, C: Clock> SessionService<R, C> {
         Ok(())
     }
 
+    /// Deletes the session with the given ID. Used by endpoints that
+    /// already located the row (upstream `deleteSession(token)` /
+    /// expired-row cleanup under `deferSessionRefresh`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthlyError::NotFound`] when no session has the ID and
+    /// [`AuthlyError::Store`] on backend failure.
+    pub async fn revoke_by_id(&self, session_id: SessionId) -> Result<(), AuthlyError> {
+        self.repo.delete(session_id).await
+    }
+
+    /// Looks up a session by raw token WITHOUT expiry filtering or
+    /// cleanup. Used by endpoints that must distinguish "unknown token"
+    /// from "expired row" (upstream `findSession` + explicit expiry
+    /// check + conditional row deletion under `deferSessionRefresh`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthlyError::Store`] on backend failure.
+    pub async fn find_by_token(&self, token: &str) -> Result<Option<Session>, AuthlyError> {
+        self.repo
+            .find_by_token_hash(&hash_session_token(token))
+            .await
+    }
+
+    /// Lists the ACTIVE sessions for `user_id`: `expires_at > now`
+    /// (STRICT, matching upstream's `listSessions` filter — a session
+    /// whose expiry equals now is excluded here even though validation
+    /// would still accept it at that instant; this boundary asymmetry is
+    /// deliberate upstream behavior).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthlyError::Store`] on backend failure.
+    pub async fn list_active_for_user(&self, user_id: UserId) -> Result<Vec<Session>, AuthlyError> {
+        let now = self.clock.now_unix();
+        Ok(self
+            .repo
+            .find_by_user_id(user_id)
+            .await?
+            .into_iter()
+            .filter(|session| session.expires_at > now)
+            .collect())
+    }
+
+    /// Revokes every ACTIVE session belonging to `user_id` EXCEPT the
+    /// one for `current_token` (upstream `revoke-other-sessions`:
+    /// active filter `expiresAt > now` strict, exclusion by token).
+    /// Returns the number of sessions revoked.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthlyError::Store`] on backend failure.
+    pub async fn revoke_others(
+        &self,
+        user_id: UserId,
+        current_token: &str,
+    ) -> Result<u64, AuthlyError> {
+        let now = self.clock.now_unix();
+        let current_hash = hash_session_token(current_token);
+        let mut revoked = 0u64;
+        for session in self.repo.find_by_user_id(user_id).await? {
+            if session.expires_at <= now || session.token_hash == current_hash {
+                continue;
+            }
+            self.repo.delete(session.id).await?;
+            revoked += 1;
+        }
+        Ok(revoked)
+    }
+
     /// Revokes every session belonging to `user_id`. Returns the number
     /// of sessions deleted.
     ///
@@ -550,6 +622,108 @@ mod tests {
             .unwrap();
         assert_eq!(svc.revoke_all_for_user(uid).await.unwrap(), 2);
         assert_eq!(svc.revoke_all_for_user(uid).await.unwrap(), 0);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn list_active_filters_strictly_at_the_expiry_boundary() {
+        // Upstream list asymmetry: expiresAt > now (STRICT), even though
+        // validation treats a session at the exact expiry instant as
+        // valid.
+        let repo = SharedSessionRepo::new();
+        let svc = service_with(&repo, 1_000_000);
+        let alive = svc
+            .create(UserId::generate(), true, SessionContext::default())
+            .await
+            .unwrap();
+        // A session already expired.
+        let expired = svc
+            .create(UserId::generate(), true, SessionContext::default())
+            .await
+            .unwrap();
+        repo.update(&Session {
+            expires_at: 999_999,
+            ..expired.session.clone()
+        })
+        .await
+        .unwrap();
+        // A session whose expiry EQUALS now: valid for validation, but
+        // excluded from the active list.
+        let boundary = svc
+            .create(UserId::generate(), true, SessionContext::default())
+            .await
+            .unwrap();
+        repo.update(&Session {
+            expires_at: 1_000_000,
+            ..boundary.session.clone()
+        })
+        .await
+        .unwrap();
+
+        let active = svc
+            .list_active_for_user(alive.session.user_id)
+            .await
+            .unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, alive.session.id);
+        // The boundary session's owner sees an empty list.
+        assert!(
+            svc.list_active_for_user(boundary.session.user_id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        // ...but validation still accepts it at the exact instant.
+        assert!(svc.validate(&boundary.token).await.unwrap().is_some());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn revoke_others_removes_active_sessions_except_current() {
+        let repo = SharedSessionRepo::new();
+        let svc = service_with(&repo, 1_000_000);
+        let uid = UserId::generate();
+        let current = svc
+            .create(uid, true, SessionContext::default())
+            .await
+            .unwrap();
+        let other1 = svc
+            .create(uid, true, SessionContext::default())
+            .await
+            .unwrap();
+        let other2 = svc
+            .create(uid, false, SessionContext::default())
+            .await
+            .unwrap();
+        // An already-expired "other" session must not count (or error).
+        let expired_other = svc
+            .create(uid, true, SessionContext::default())
+            .await
+            .unwrap();
+        repo.update(&Session {
+            expires_at: 999_999,
+            ..expired_other.session.clone()
+        })
+        .await
+        .unwrap();
+
+        let revoked = svc.revoke_others(uid, &current.token).await.unwrap();
+        assert_eq!(
+            revoked, 2,
+            "both active others revoked; expired one skipped"
+        );
+        assert!(repo.find_by_id(other1.session.id).await.unwrap().is_none());
+        assert!(repo.find_by_id(other2.session.id).await.unwrap().is_none());
+        // The already-expired "other" is NOT touched (upstream filters
+        // active sessions before revoking); it remains until expiry
+        // cleanup.
+        assert!(
+            repo.find_by_id(expired_other.session.id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(repo.find_by_id(current.session.id).await.unwrap().is_some());
+        // Revoking again is a no-op.
+        assert_eq!(svc.revoke_others(uid, &current.token).await.unwrap(), 0);
     }
 
     /// Compile-time guard: the service is `Send + Sync` when its

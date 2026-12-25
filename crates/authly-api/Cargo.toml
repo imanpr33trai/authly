@@ -12,10 +12,15 @@ authors.workspace = true
 authly-core = { path = "../authly-core", version = "0.1.0" }
 authly-crypto = { path = "../authly-crypto", version = "0.1.0" }
 base64.workspace = true
+serde_json.workspace = true
 hmac.workspace = true
 percent-encoding.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+authly-db = { path = "../authly-db", version = "0.1.0" }
+tokio = { version = "1", features = ["rt", "macros"] }
 
 [lints]
 workspace = true
