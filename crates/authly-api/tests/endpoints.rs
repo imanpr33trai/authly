@@ -9,7 +9,7 @@
 //! `packages/better-auth/src/api/routes/session.ts` and
 //! `sign-out.ts`; transport in better-call@1.4.6).
 
-#![allow(clippy::expect_used)] // Tests use expect/unwrap freely by design.
+#![allow(clippy::expect_used, clippy::unwrap_used)] // Tests use expect/unwrap freely by design; lib code stays clean.
 
 use authly_api::cookie::{
     SessionCookieConfig, percent_encode_component, sign_cookie_value, try_decode_component,
