@@ -69,7 +69,7 @@ Concrete crate names carry the `authly-` prefix.
 
 ### Current implementation status
 
-As of Phase 4 (cookie transport), five crates exist:
+As of Phase 6 (Axum adapter), six crates exist:
 
 - `authly-core` — domain types (`User`, `Session`, `Account`), IDs,
   config, typed errors, `Clock`, repository contracts, and the session /
@@ -81,13 +81,17 @@ As of Phase 4 (cookie transport), five crates exist:
   contracts. No database driver is wired up.
 - `authly-api` — framework-neutral transport contracts: the ported
   signed-cookie format, Set-Cookie serialization/parsing, session-cookie
-  resolution, and the error-to-status mapping table (better-call
-  parity). Endpoint registry/dispatch is not here yet.
-- `authly` (facade) — re-exports the four crates.
+  resolution, the error-to-status mapping table (better-call parity),
+  and the endpoint registry + dispatch over the six session endpoints
+  (Phases 4-5).
+- `authly-axum` — the Axum HTTP adapter (Phase 6): pure request/response
+  translation over the neutral dispatcher; no auth logic.
+- `authly` (facade) — re-exports the framework-neutral crates.
 
-Not yet implemented: authly-plugin, framework integrations, database
-adapters, the endpoint registry and dispatcher, cookie-cache strategies,
-and all HTTP endpoints. Features listed below in this section are
+Not yet implemented: authly-plugin, further framework integrations,
+database adapters, cookie-cache strategies, origin checking and rate
+limiting (router-level, deferred with documentation), and the
+non-session auth endpoints. Features listed below in this section are
 target direction, not current state.
 
 ### 4.1 `authly-core`
@@ -169,8 +173,13 @@ implementation details.
 
 Examples:
 
-- `authly-axum`
-- `authly-actix`
+- `authly-axum` (implemented, Phase 6: fallback-handler mounting at a
+  configurable base path, upstream base-path strip algorithm, bare-404
+  dispatch mapping, `HeaderMap::append` for multiple Set-Cookie,
+  Node-parity duplicate-cookie joining, method-case normalization,
+  `z.coerce.boolean()`-faithful `disableRefresh` query coercion,
+  1 MiB body cap, fail-closed header construction)
+- `authly-actix` (not started)
 
 Responsibilities:
 

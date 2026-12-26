@@ -225,7 +225,7 @@ reference [FEATURE_MAPPING.md](FEATURE_MAPPING.md).
 | CORE-001 | Auth instance construction/config | `auth/`, `context/create-context.ts` | `authly` facade | most core services | low | config defaults, builder | `not_started` | Phase 3+ |
 | — | Application services layer (use cases over repos) | internal adapters | `authly-core` | Phase 1 services | medium | per service | `in_progress` (SessionService done; credential services in Phase 2/3) | Phase 1+ |
 | — | HTTP API contracts + dispatch | `api/`, better-call | `authly-api` | services, cookie handling | high | route registry, error mapping | `partially compatible` (registry + dispatch + six session endpoints; cookie-cache, origin check, rate limiting, adapters pending) | Phase 4/5 |
-| — | Framework adapter (Axum first) | `integrations/` | `authly-axum` | `authly-api` | medium | request/response translation | `not_started` (deferred: the neutral dispatch layer is fully testable without an adapter; the adapter gets its own justified phase) | Phase 6+ |
+| — | Framework adapter (Axum first) | `integrations/`, node adapter | `authly-axum` | `authly-api` | medium | request/response translation | `implemented` (fallback mounting, upstream base-path strip + bare-404 mapping, multi-Set-Cookie append, Node-parity cookie joining, method-case normalization, query coercion; origin check + rate limiting deferred) | Phase 6 |
 | CORE-012 | Email verification | `api/routes/email-verification.ts` | `authly-core`/`db` | token model (HMAC secret-derived), mail hooks | high | token sign/verify, expiry, replay | `not_started` | Phase 5+ |
 | CORE-013 | Password reset | reset routes | `authly-core`/`db` | token lifecycle, session invalidation | high | single-use tokens, invalidation | `not_started` | Phase 5+ |
 | CORE-014 | Password change | change-password routes | `authly-core`/`db` | credential verify, session policy | high | current-password check, dummy hash | `not_started` | Phase 5+ |
@@ -318,6 +318,28 @@ Record blocked/deferred rationale in section 4.
 
 ## 8. Phase log
 
+- **Phase 6 — Axum HTTP adapter (implemented, awaiting review).**
+  Delivered: the `authly-axum` crate — a pure translation layer over
+  the neutral dispatcher, with upstream-verified HTTP behavior
+  (fallback mounting at a configurable base path, the exact
+  base-path-strip algorithm, bare empty-body 404 for unknown
+  routes/methods/trailing-slash/case mismatches, `HeaderMap::append`
+  so multiple Set-Cookie survive, Node-parity `"; "` joining of
+  duplicate Cookie headers, method-case normalization,
+  `z.coerce.boolean()`-faithful `disableRefresh` coercion, 1 MiB body
+  cap, fail-closed header construction). Dependency: `axum 0.8.9`
+  (`rust-version` 1.80 ≤ MSRV 1.85; the MSRV-aware resolver caps
+  `matchit` at 0.8.4); `serde_json` gains `preserve_order` so wire
+  bytes match upstream's `JSON.stringify` insertion order (error
+  bodies previously emitted `{code, message}` alphabetically). 26
+  HTTP-level integration tests via `tower::ServiceExt::oneshot` (all
+  six endpoints, dispatch semantics, tamper/expiry/foreign-revocation/
+  leakage security cases, header preservation); live smoke test of the
+  example server. Explicitly deferred and documented: origin checking
+  (`originCheckMiddleware` needs trusted-origin configuration in the
+  neutral layer — separate phase), rate limiting, `allowedMediaTypes`/
+  415 handling, and upstream's non-standard `statusText` reason phrase
+  (HTTP/1.1-only artifact, registered divergence COMPAT-009).
 - **Phase 5 — Endpoint registry & session endpoints (implemented,
   awaiting review).** Delivered: the framework-neutral endpoint
   registry and dispatch in `authly-api` (`EndpointRequest`/
