@@ -1,0 +1,24 @@
+[package]
+name = "authly-axum"
+description = "Axum HTTP adapter for Authly: translates between axum and the framework-neutral authly-api dispatch"
+rust-version.workspace = true
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+authly-api = { path = "../authly-api", version = "0.1.0" }
+authly-core = { path = "../authly-core", version = "0.1.0" }
+axum = "0.8"
+
+[dev-dependencies]
+serde_json.workspace = true
+authly-db = { path = "../authly-db", version = "0.1.0" }
+authly-crypto = { path = "../authly-crypto", version = "0.1.0" }
+tower = { version = "0.5", features = ["util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+
+[lints]
+workspace = true
