@@ -500,6 +500,15 @@ response session objects from response session tokens never stored; (tokens are 
 default session schema has that read tokens from responses must token once at creation, as
 no `returned: false`). change to the sign-in response. upstream)
 
+COMPAT-009 HTTP `statusText` on error better-call sets the status Adapters cannot set Intentional, Closed, `implemented` (Phase 6)
+responses (e.g. "FORBIDDEN" enum name as the reason arbitrary reason phrases (bounded, HTTP/1.1-only
+as the HTTP/1.1 reason phrase; artifact; hyper/h2 normalize or
+phrase). Verified in drop it; upstream's own Node
+better-call to-response.mjs:127- adapter also discards it and
+131; Node adapter discards it writes default phrases). on the wire). JSON bodies carry
+the code; clients must not rely
+on reason phrases.
+
 -----------------------------------------------------------------------
 
 The example-only row was removed once real entries replaced it.

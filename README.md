@@ -65,6 +65,24 @@ cargo run --example basic_auth
 It registers a user in the in-memory store, hashes a password with
 Argon2id, verifies it, and creates an expiring session record.
 
+## HTTP server (Axum adapter)
+
+The framework-neutral dispatcher can be served over HTTP with the
+`authly-axum` adapter (kept out of the core dependency graph):
+
+```bash
+cargo run -p authly-axum --example axum_app
+curl -i http://127.0.0.1:8080/api/auth/get-session
+```
+
+The example builds the in-memory stores, generates an ephemeral
+signing secret, mounts the dispatcher at the upstream default base
+path (`/api/auth`), and serves the session endpoints (get-session,
+sign-out, revoke-session, revoke-sessions, revoke-other-sessions,
+list-sessions) with Better Auth-compatible contracts. See
+`crates/authly-axum` for details and `docs/PORTING_ROADMAP.md` for
+compatibility status.
+
 ```rust
 use authly::crypto::password::{Argon2PasswordHasher, PasswordHasher};
 

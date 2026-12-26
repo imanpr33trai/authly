@@ -5,6 +5,7 @@ members = [
     "crates/authly-crypto",
     "crates/authly-db",
     "crates/authly-api",
+    "crates/authly-axum",
 ]
 
 [workspace.package]
@@ -55,8 +56,10 @@ regex = { version = "1.13.2", default-features = false, features = ["std", "perf
 hmac = { version = "0.13.0", default-features = false }
 # encodeURIComponent-compatible percent encoding for cookie values.
 percent-encoding = "2.3.2"
-# Robust JSON parsing/serialization for request bodies and response DTOs.
-serde_json = "1"
+# Robust JSON parsing/serialization for request bodies and response
+# DTOs. `preserve_order` keeps object key insertion order so wire bytes
+# match upstream's JSON.stringify({message, code}) literally.
+serde_json = { version = "1", features = ["preserve_order"] }
 
 [package]
 name = "authly"
