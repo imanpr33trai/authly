@@ -76,6 +76,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
+use authly_api::cookie::try_decode_component;
 use authly_api::endpoints::{AuthEndpoints, EndpointRequest, EndpointResponse};
 use authly_core::{Clock, SessionRepository, UserRepository};
 
@@ -216,7 +217,11 @@ fn parse_disable_refresh(query: Option<&str>) -> bool {
     };
     query.split('&').any(|pair| {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        name == "disableRefresh" && !value.is_empty()
+        // Upstream's URLSearchParams percent-decodes keys, so a key of
+        // `disable%52efresh` is still `disableRefresh`; decode before
+        // comparing. Any non-empty value (raw) is truthy under
+        // z.coerce.boolean().
+        crate::decoded_key(name) == "disableRefresh" && !value.is_empty()
     })
 }
 
@@ -260,6 +265,16 @@ fn convert_response(response: EndpointResponse) -> Response {
         }
     }
     out
+}
+
+/// Percent-decodes a query key with the cookie module's fail-open
+/// semantics (upstream `URLSearchParams` behavior).
+fn decoded_key(name: &str) -> String {
+    if name.contains('%') {
+        try_decode_component(name)
+    } else {
+        name.to_owned()
+    }
 }
 
 /// Upstream's bare router 404: empty body, no content-type.

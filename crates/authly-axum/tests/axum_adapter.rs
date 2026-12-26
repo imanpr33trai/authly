@@ -820,3 +820,36 @@ fn cookie_helpers_are_exercised() {
     let signed = serialize_signed_cookie("authly.session_token", "t", SECRET, &options).unwrap();
     assert!(signed.starts_with("authly.session_token="));
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn percent_encoded_disable_refresh_key_is_decoded_like_urlsearchparams() {
+    let fixture = Fixture::new();
+    let user = fixture.make_user("enckey@example.com").await;
+    let (session, token) = fixture.make_session(user.id, true).await;
+    fixture.set_expiry(&session, NOW + UPDATE_AGE - 1).await;
+    let cookie = fixture.cookie_for(&token);
+
+    // URLSearchParams decodes `disable%52efresh` to `disableRefresh`;
+    // z.coerce.boolean() then makes the non-empty value truthy, so the
+    // refresh is SKIPPED.
+    let (status, _, _) = send(
+        &fixture.router,
+        "GET",
+        "/api/auth/get-session?disable%52efresh=false",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let stored = fixture
+        .session_repo
+        .find_by_id(session.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.expires_at,
+        NOW + UPDATE_AGE - 1,
+        "encoded key decoded; coercion skipped the refresh"
+    );
+}
