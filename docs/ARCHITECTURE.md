@@ -106,16 +106,24 @@ Must not depend on Axum, Actix Web, or a concrete database driver.
 
 ### 4.2 `authly-api`
 
-Owns framework-neutral HTTP-facing contracts and dispatch abstractions:
+Owns framework-neutral HTTP-facing contracts and dispatch (Phase 5):
 
-- Endpoint metadata and registration.
-- Request and response representations.
-- Route registry and conflict detection.
-- Header and cookie abstractions where framework-independent.
-- Mapping between API operations and core use cases.
+- `endpoints`: `EndpointRequest`/`EndpointResponse` neutral transport
+  types and `AuthEndpoints::dispatch`, an exact `(method, path)` route
+  match over the six session endpoints (get-session, sign-out,
+  revoke-session, revoke-sessions, revoke-other-sessions,
+  list-sessions). `None` means "no route" — adapters map it to
+  upstream's bare empty-body 404. No router framework or dynamic
+  dispatch: the route table is a `match`.
+- `cookie`: signed-cookie format, `Set-Cookie` serialization, request
+  parsing, session-cookie resolution (Phase 4).
+- `error`: the ported better-call `statusCodes` table and `{message,
+  code}` wire bodies with per-flow mappings (Phase 4).
+- `iso`: ISO-8601 UTC date formatting for wire output.
 
-Avoid putting authentication business rules here. Keep
-framework-specific request types in adapter crates.
+Avoid putting authentication business rules here (session lifecycle
+stays in `authly-core`). Keep framework-specific request types in
+adapter crates; adapters are a separate, later phase.
 
 ### 4.3 `authly-db`
 
