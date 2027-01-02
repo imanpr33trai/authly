@@ -145,6 +145,41 @@ async fn send(
     )
 }
 
+/// Like [`send`] but also sets an `Origin` header.
+async fn send_with_origin(
+    router: &Router,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    body: Option<&str>,
+    origin: &str,
+) -> (StatusCode, axum::http::HeaderMap, String) {
+    // Own everything up front: the builder conversions must not hold
+    // caller borrows across the await.
+    let origin = origin.to_owned();
+    let cookie = cookie.map(str::to_owned);
+    let body = body.unwrap_or_default().to_owned();
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::ORIGIN, origin);
+    if let Some(cookie) = cookie {
+        builder = builder.header(header::COOKIE, cookie);
+    }
+    let request = builder.body(Body::from(body)).expect("request build");
+    let response = router.clone().oneshot(request).await.expect("service");
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("body read");
+    (
+        status,
+        headers,
+        String::from_utf8_lossy(&bytes).into_owned(),
+    )
+}
+
 // ---------------------------------------------------------------------
 // Route coverage: all six endpoints through real HTTP
 // ---------------------------------------------------------------------
@@ -852,4 +887,166 @@ async fn percent_encoded_disable_refresh_key_is_decoded_like_urlsearchparams() {
         NOW + UPDATE_AGE - 1,
         "encoded key decoded; coercion skipped the refresh"
     );
+}
+
+// ---------------------------------------------------------------------
+// Router-level guards over real HTTP (Phase 7)
+// ---------------------------------------------------------------------
+
+use authly_api::endpoints::EndpointGuards;
+use authly_api::origin::OriginConfig as GuardOriginConfig;
+use authly_api::rate_limit::{
+    IpConfig as GuardIpConfig, MemoryRateLimitStorage as GuardMemoryStorage,
+    RateLimitConfig as GuardRateLimitConfig, RateLimitRule as GuardRateLimitRule,
+};
+use std::sync::Arc as GuardArc;
+
+fn guarded_fixture(origin: GuardOriginConfig, rate_limit: GuardRateLimitConfig) -> Fixture {
+    let users = InMemoryUserRepository::new();
+    let session_repo = InMemorySessionRepository::new();
+    let config = SessionConfig {
+        expires_in_secs: EXPIRES_IN,
+        refresh_interval_secs: UPDATE_AGE,
+        fresh_age_secs: FRESH_AGE,
+    };
+    let sessions = SessionService::new(session_repo.clone(), FixedClock::at(NOW), config.clone());
+    let guards = EndpointGuards {
+        origin,
+        rate_limit,
+        ip: GuardIpConfig::default(),
+        rate_limit_storage: GuardArc::new(GuardMemoryStorage::new()),
+    };
+    let endpoints = AuthEndpoints::with_guards(
+        users,
+        sessions,
+        SessionCookieConfig::default(),
+        SECRET.to_owned(),
+        config,
+        false,
+        guards,
+    );
+    Fixture {
+        router: mount(axum::Router::new(), endpoints, BASE),
+        users: InMemoryUserRepository::new(),
+        session_repo,
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cookie_carrying_post_without_origin_is_403_over_http() {
+    let fixture = guarded_fixture(
+        GuardOriginConfig::default(),
+        GuardRateLimitConfig::default(),
+    );
+    let user = fixture.make_user("origin403@example.com").await;
+    let (_session, token) = fixture.make_session(user.id, true).await;
+    let cookie = fixture.cookie_for(&token);
+
+    let (status, headers, body) = send(
+        &fixture.router,
+        "POST",
+        "/api/auth/revoke-session",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        body,
+        r#"{"message":"Missing or null Origin","code":"MISSING_OR_NULL_ORIGIN"}"#
+    );
+    assert_eq!(headers.get("content-type").unwrap(), "application/json");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn trusted_origin_post_succeeds_over_http() {
+    let origin = GuardOriginConfig {
+        base_url_origin: Some("http://localhost:3000".to_owned()),
+        ..GuardOriginConfig::default()
+    };
+    let fixture = guarded_fixture(origin, GuardRateLimitConfig::default());
+    let user = fixture.make_user("originok@example.com").await;
+    let (session, token) = fixture.make_session(user.id, true).await;
+    let cookie = fixture.cookie_for(&token);
+    let body = format!(r#"{{"token":"{token}"}}"#);
+
+    // The gate passes with a trusted Origin; the revocation completes.
+    let (status, _headers, body) = send_with_origin(
+        &fixture.router,
+        "POST",
+        "/api/auth/revoke-session",
+        Some(&cookie),
+        Some(&body),
+        "http://localhost:3000",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, r#"{"status":true}"#);
+    assert!(
+        fixture
+            .session_repo
+            .find_by_id(session.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn four_twenty_nine_over_http_carries_the_retry_header() {
+    let rate_limit = GuardRateLimitConfig {
+        custom_rules: vec![(
+            "/revoke-session".to_owned(),
+            Some(GuardRateLimitRule {
+                window_secs: 60,
+                max: 2,
+            }),
+        )],
+        ..GuardRateLimitConfig::default()
+    };
+    let fixture = guarded_fixture(GuardOriginConfig::default(), rate_limit);
+    for _ in 0..2 {
+        let (status, _, _) = send(
+            &fixture.router,
+            "POST",
+            "/api/auth/revoke-session",
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let (status, headers, body) = send(
+        &fixture.router,
+        "POST",
+        "/api/auth/revoke-session",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        body,
+        r#"{"message":"Too many requests. Please try again later."}"#
+    );
+    let retry = headers.get("x-retry-after").unwrap().to_str().unwrap();
+    assert!(
+        retry.parse::<u64>().is_ok(),
+        "numeric X-Retry-After: {retry}"
+    );
+    // And a get-session on another path is unaffected (per-path keys).
+    let (status, _, _) = send(&fixture.router, "GET", "/api/auth/get-session", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn get_requests_skip_the_origin_gate_over_http() {
+    let fixture = guarded_fixture(
+        GuardOriginConfig::default(),
+        GuardRateLimitConfig::default(),
+    );
+    // GET /get-session without Origin: no 403 (session 200/null).
+    let (status, _, body) = send(&fixture.router, "GET", "/api/auth/get-session", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "null");
 }

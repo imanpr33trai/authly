@@ -71,7 +71,7 @@ use axum::{
     extract::Request,
     http::{
         HeaderName, HeaderValue, StatusCode as AxumStatusCode,
-        header::{COOKIE, SET_COOKIE},
+        header::{COOKIE, ORIGIN, REFERER, SET_COOKIE},
     },
     response::{IntoResponse, Response},
 };
@@ -154,6 +154,13 @@ where
     let full_path = request.uri().path().to_owned();
     let query = request.uri().query().map(str::to_owned);
     let cookie_header = join_cookie_headers(request.headers().get_all(COOKIE).iter());
+    let origin_header = first_header(request.headers().get(ORIGIN));
+    let referer_header = first_header(request.headers().get(REFERER));
+    // The neutral layer owns the IP trust policy; the adapter supplies
+    // the raw header value of the DEFAULT IP header only. Deployments
+    // needing a different header list should extract it themselves and
+    // configure IpConfig accordingly.
+    let forwarded_for_header = first_header(request.headers().get("x-forwarded-for"));
     let body = match to_bytes(request.into_body(), MAX_BODY_BYTES).await {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         // A failed or over-limit body read is treated as empty; the
@@ -182,12 +189,20 @@ where
         cookie_header: cookie_header.as_deref(),
         body: body.as_deref(),
         query_disable_refresh: parse_disable_refresh(query.as_deref()),
+        origin_header: origin_header.as_deref(),
+        referer_header: referer_header.as_deref(),
+        forwarded_for_header: forwarded_for_header.as_deref(),
     };
 
     match state.endpoints.dispatch(&endpoint_request).await {
         Some(response) => convert_response(response),
         None => bare_404(),
     }
+}
+
+/// The first header value as UTF-8, when present and valid.
+fn first_header(value: Option<&HeaderValue>) -> Option<String> {
+    value.and_then(|v| v.to_str().ok()).map(str::to_owned)
 }
 
 /// Joins all `Cookie` header values with `"; "` (Node parser parity).
