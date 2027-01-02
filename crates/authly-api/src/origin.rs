@@ -160,7 +160,11 @@ pub fn parse_http_origin(url: &str) -> Option<HttpOrigin> {
     }
 
     let (host, port) = split_host_port(hostport)?;
-    if host.is_empty() || !is_ascii_host(&host) {
+    // Bracketed IPv6 literals were validated inside split_host_port;
+    // reg-names go through the ASCII check (which rejects ':' since a
+    // literal IPv6 host arrives here without its brackets).
+    let is_ipv6_literal = hostport.starts_with('[');
+    if host.is_empty() || (!is_ipv6_literal && !is_ascii_host(&host)) {
         return None;
     }
     let host = host.to_ascii_lowercase();
@@ -192,9 +196,13 @@ fn split_scheme(url: &str) -> Option<(&str, &str)> {
 /// 1..=65535.
 fn split_host_port(hostport: &str) -> Option<(String, Option<u16>)> {
     if let Some(rest) = hostport.strip_prefix('[') {
-        // IPv6 literal.
+        // IPv6 literal: validated (upstream `new URL` rejects malformed
+        // IPv6; fail closed).
         let close = rest.find(']')?;
         let host = &rest[..close];
+        if host.parse::<std::net::Ipv6Addr>().is_err() {
+            return None;
+        }
         let after = &rest[close + 1..];
         let port = if let Some(port_str) = after.strip_prefix(':') {
             Some(parse_port(port_str)?)
@@ -230,15 +238,16 @@ fn parse_port(port_str: &str) -> Option<u16> {
 /// ASCII reg-name / IP-literal check (IDNA divergence: non-ASCII hosts
 /// fail closed).
 fn is_ascii_host(host: &str) -> bool {
-    // ':' is allowed because bracketed IPv6 literals arrive here
-    // already stripped of their brackets; a reg-name can never contain
-    // it (split_host_port would have consumed it as a port separator).
+    // Reg-names cannot contain ':' (split_host_port consumed the port
+    // separator; bracketed IPv6 literals are validated separately and
+    // never reach this check with brackets).
     !host.is_empty()
         && !host.contains('[')
         && !host.contains(']')
+        && !host.contains(':')
         && host
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b':'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
 }
 
 /// Upstream's IPv4 wildcard guard: a pattern host consisting only of

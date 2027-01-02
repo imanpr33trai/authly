@@ -226,6 +226,19 @@ impl EndpointResponse {
     }
 }
 
+/// The registered routes, resolved from `(method, path)` so the
+/// origin gate can run between matching and execution (upstream runs
+/// router middleware after `findRoute` and before the handler).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndpointRoute {
+    GetSession,
+    SignOut,
+    RevokeSession,
+    RevokeSessions,
+    RevokeOtherSessions,
+    ListSessions,
+}
+
 /// Builds the wire body for `{message, code}` error JSON.
 fn error_body(message: &str, code: &str) -> String {
     json!({ "message": message, "code": code }).to_string()
@@ -347,27 +360,48 @@ impl<U: UserRepository, R: SessionRepository, C: Clock> AuthEndpoints<U, R, C> {
 
         // Upstream stage 2: route matching (unknown paths/methods
         // answer the bare 404 and were already rate-limited but are
-        // NOT origin-checked).
-        let response = self.route(req).await?;
+        // NOT origin-checked). Resolution only — the handler runs in
+        // stage 4 so the origin gate can intercept first.
+        let route = self.resolve_route(req)?;
 
         // Upstream stage 3 (router middleware, AFTER matching, BEFORE
         // the handler): origin check on non-GET/OPTIONS/HEAD routes.
         if let Some(blocked) = self.origin_gate(req) {
             return Some(blocked);
         }
-        Some(response)
+
+        // Upstream stage 4: the endpoint handler.
+        Some(self.execute_route(route, req).await)
     }
 
-    /// The routing `match`, extracted so the guards sandwich it.
-    async fn route(&self, req: &EndpointRequest<'_>) -> Option<EndpointResponse> {
+    /// The routing `match` (resolution only; upstream's
+    /// `findRoute`).
+    fn resolve_route(&self, req: &EndpointRequest<'_>) -> Option<EndpointRoute> {
         match (req.method, req.path) {
-            ("GET" | "POST", "/get-session") => Some(self.get_session(req).await),
-            ("POST", "/sign-out") => Some(self.sign_out(req).await),
-            ("POST", "/revoke-session") => Some(self.revoke_session(req).await),
-            ("POST", "/revoke-sessions") => Some(self.revoke_sessions(req).await),
-            ("POST", "/revoke-other-sessions") => Some(self.revoke_other_sessions(req).await),
-            ("GET", "/list-sessions") => Some(self.list_sessions(req).await),
+            ("GET" | "POST", "/get-session") => Some(EndpointRoute::GetSession),
+            ("POST", "/sign-out") => Some(EndpointRoute::SignOut),
+            ("POST", "/revoke-session") => Some(EndpointRoute::RevokeSession),
+            ("POST", "/revoke-sessions") => Some(EndpointRoute::RevokeSessions),
+            ("POST", "/revoke-other-sessions") => Some(EndpointRoute::RevokeOtherSessions),
+            ("GET", "/list-sessions") => Some(EndpointRoute::ListSessions),
             _ => None,
+        }
+    }
+
+    /// Runs the resolved endpoint handler (the origin gate always runs
+    /// before this — upstream's middleware ordering).
+    async fn execute_route(
+        &self,
+        route: EndpointRoute,
+        req: &EndpointRequest<'_>,
+    ) -> EndpointResponse {
+        match route {
+            EndpointRoute::GetSession => self.get_session(req).await,
+            EndpointRoute::SignOut => self.sign_out(req).await,
+            EndpointRoute::RevokeSession => self.revoke_session(req).await,
+            EndpointRoute::RevokeSessions => self.revoke_sessions(req).await,
+            EndpointRoute::RevokeOtherSessions => self.revoke_other_sessions(req).await,
+            EndpointRoute::ListSessions => self.list_sessions(req).await,
         }
     }
 

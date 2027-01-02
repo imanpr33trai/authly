@@ -13,7 +13,9 @@ use authly_api::origin::OriginConfig;
 use authly_api::rate_limit::{
     Consume, IpConfig, MemoryRateLimitStorage, RateLimitConfig, RateLimitRule, RateLimitStorage,
 };
-use authly_core::{FixedClock, SessionConfig, SessionService};
+use authly_core::{
+    FixedClock, SessionConfig, SessionRepository, SessionService, User, UserId, UserRepository,
+};
 use authly_db::{InMemorySessionRepository, InMemoryUserRepository};
 
 const NOW: i64 = 1_800_000_000;
@@ -480,4 +482,78 @@ async fn guards_off_by_default_keeps_phase5_contract() {
         .await
         .expect("dispatch");
     assert_eq!(response.status.as_u16(), 401);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn origin_gate_blocks_before_the_handler_runs() {
+    // Regression for the guard-ordering bug: the 403 must come BEFORE
+    // the endpoint executes — a blocked request must not revoke the
+    // session it targets.
+    let users = InMemoryUserRepository::new();
+    let session_repo = InMemorySessionRepository::new();
+    let config = SessionConfig::default();
+    let sessions = SessionService::new(session_repo.clone(), FixedClock::at(NOW), config.clone());
+    let guards = EndpointGuards {
+        origin: OriginConfig::default(), // no trusted origins
+        rate_limit: RateLimitConfig::default(),
+        ip: IpConfig::default(),
+        rate_limit_storage: Arc::new(MemoryRateLimitStorage::new()),
+    };
+    let endpoints = AuthEndpoints::with_guards(
+        users.clone(),
+        sessions,
+        SessionCookieConfig::default(),
+        SECRET.to_owned(),
+        config,
+        false,
+        guards,
+    );
+
+    // Create a real session for a real user, then present a cookie with
+    // an UNTRUSTED origin and a revoke-session body for that session.
+    let user = User {
+        id: UserId::generate(),
+        name: "Order".to_owned(),
+        email: "order@example.com".to_owned(),
+        email_verified: true,
+        image: None,
+        created_at: NOW,
+        updated_at: NOW,
+    };
+    users.create(&user).await.unwrap();
+    let service = SessionService::new(
+        session_repo.clone(),
+        FixedClock::at(NOW),
+        SessionConfig::default(),
+    );
+    let created = service
+        .create(user.id, true, authly_core::SessionContext::default())
+        .await
+        .unwrap();
+
+    let cookie_value = sign_cookie_value(&created.token, SECRET).unwrap();
+    let cookie = format!("authly.session_token={cookie_value}");
+    let body = format!(r#"{{"token":"{}"}}"#, created.token);
+
+    let mut req = EndpointRequest::new("POST", "/revoke-session");
+    req = req
+        .with_cookie_header(&cookie)
+        .with_body(&body)
+        .with_origin_header("https://evil.example.net");
+
+    let response = endpoints.dispatch(&req).await.expect("dispatch");
+    assert_eq!(
+        response.status.as_u16(),
+        403,
+        "origin gate blocked the request"
+    );
+    // CRITICAL: the handler must NOT have run — the session survives.
+    assert!(
+        session_repo
+            .find_by_id(created.session.id)
+            .await
+            .unwrap()
+            .is_some(),
+        "the session must survive a 403 from the origin gate"
+    );
 }
