@@ -557,3 +557,25 @@ async fn origin_gate_blocks_before_the_handler_runs() {
         "the session must survive a 403 from the origin gate"
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn ipv4_wildcard_guard_covers_scheme_prefixed_patterns() {
+    // Regression for the review-confirmed CSRF bypass: a scheme-prefixed
+    // digit-wildcard pattern must only match IPv4 hosts.
+    use authly_api::origin::matches_origin_pattern;
+    assert!(!matches_origin_pattern(
+        "https://192.168.*.*",
+        "https://192.168.attacker.com"
+    ));
+    assert!(matches_origin_pattern(
+        "https://192.168.*.*",
+        "https://192.168.1.1"
+    ));
+    // Port-bearing pattern host: the guard still applies (host with
+    // port fails the strict IPv4 check → not an IP pattern → wildcard
+    // governs; upstream parity checked in origin.rs unit tests).
+    assert!(!matches_origin_pattern(
+        "192.168.*.*",
+        "https://192.168.attacker.com"
+    ));
+}

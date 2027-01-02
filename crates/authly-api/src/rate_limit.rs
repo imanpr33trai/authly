@@ -181,19 +181,18 @@ pub fn special_rule_for(path: &str) -> Option<RateLimitRule> {
     None
 }
 
-/// Resolves the rule for a normalized path: special rules first, then
-/// custom rules (first match wins; `None` value = skip this path).
+/// Resolves the rule for a normalized path. Upstream order: default
+/// special rules first, then plugin rules (n/a), then `customRules` —
+/// a matching custom rule OVERRIDES (or disables, `None`) even a
+/// special-rule path; otherwise the special rule, else the default.
 #[must_use]
 pub fn resolve_rule(config: &RateLimitConfig, path: &str) -> Option<RateLimitRule> {
-    if let Some(rule) = special_rule_for(path) {
-        return Some(rule);
-    }
     for (pattern, rule) in &config.custom_rules {
         if crate::origin::wildcard_match(pattern, path) {
             return *rule;
         }
     }
-    Some(config.effective_default())
+    special_rule_for(path).or_else(|| Some(config.effective_default()))
 }
 
 /// Builds the upstream key: `` `{ip}|{path}` `` (the `|` separator
@@ -253,7 +252,10 @@ pub fn get_retry_after(last_request: u64, now: u64, window_secs: u64) -> u64 {
 /// In-memory storage: the port of upstream's memory backend
 /// (`decideConsume` + prune + the 100 000-entry cap). State is
 /// per-instance and mutex-serialized.
-#[derive(Debug, Default)]
+///
+/// `Debug` is redacted: the entries hold `ip|path` keys (client
+/// IPs + visited paths) which must never reach logs.
+#[derive(Default)]
 pub struct MemoryRateLimitStorage {
     entries: Mutex<MemoryEntries>,
     /// Upstream `MEMORY_STORE_MAX_ENTRIES` (oldest-inserted evicted).
@@ -387,6 +389,15 @@ impl MemoryRateLimitStorage {
     }
 }
 
+impl std::fmt::Debug for MemoryRateLimitStorage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryRateLimitStorage")
+            .field("entries", &"<redacted: contains client IPs>")
+            .field("max_entries", &self.max_entries)
+            .finish()
+    }
+}
+
 impl RateLimitStorage for MemoryRateLimitStorage {
     fn consume(
         &self,
@@ -488,7 +499,7 @@ pub fn ip_from_header(value: &str, config: &IpConfig) -> Option<String> {
     let trusted: Vec<ProxyEntry> = config
         .trusted_proxies
         .iter()
-        .filter_map(|entry| parse_proxy_entry(entry))
+        .filter_map(|entry| parse_proxy_entry(entry, config.ipv6_subnet))
         .collect();
 
     if !trusted.is_empty() {
@@ -515,6 +526,7 @@ pub fn ip_from_header(value: &str, config: &IpConfig) -> Option<String> {
 enum ProxyEntry {
     Exact(String),
     V4Cidr { network: u32, prefix: u8 },
+    V6Cidr { network: u128, prefix: u8 },
 }
 
 impl ProxyEntry {
@@ -533,29 +545,69 @@ impl ProxyEntry {
                 };
                 bits & mask == network & mask
             }
+            ProxyEntry::V6Cidr { network, prefix } => {
+                // Unwrap IPv4-mapped forms first so v6 CIDRs can cover
+                // v4 hops only when genuinely mapped.
+                let v6_text = ip.trim_matches(|c| c == '[' || c == ']');
+                let Ok(parsed) = v6_text.parse::<std::net::Ipv6Addr>() else {
+                    return false;
+                };
+                if parsed.to_ipv4_mapped().is_some() {
+                    return false;
+                }
+                let bits = u128::from(parsed);
+                let mask = if *prefix == 0 {
+                    0
+                } else {
+                    u128::MAX << (128 - *prefix as u32)
+                };
+                bits & mask == network & mask
+            }
         }
     }
 }
 
-fn parse_proxy_entry(entry: &str) -> Option<ProxyEntry> {
+fn parse_proxy_entry(entry: &str, ipv6_subnet: u8) -> Option<ProxyEntry> {
     if let Some((network, prefix)) = entry.split_once('/') {
-        let addr = network.parse::<std::net::Ipv4Addr>().ok()?;
         let prefix = prefix.parse::<u8>().ok()?;
-        if prefix > 32 {
-            return None;
+        if let Ok(addr) = network.parse::<std::net::Ipv4Addr>() {
+            if prefix > 32 {
+                return None;
+            }
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u32::MAX << (32 - u32::from(prefix))
+            };
+            return Some(ProxyEntry::V4Cidr {
+                network: u32::from(addr) & mask,
+                prefix,
+            });
         }
-        let mask = if prefix == 0 {
-            0
-        } else {
-            u32::MAX << (32 - u32::from(prefix))
-        };
-        Some(ProxyEntry::V4Cidr {
-            network: u32::from(addr) & mask,
-            prefix,
-        })
+        if let Ok(addr) = network
+            .trim_matches(|c| c == '[' || c == ']')
+            .parse::<std::net::Ipv6Addr>()
+        {
+            if addr.to_ipv4_mapped().is_some() || prefix > 128 {
+                return None;
+            }
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u128::MAX << (128 - u32::from(prefix))
+            };
+            return Some(ProxyEntry::V6Cidr {
+                network: u128::from(addr) & mask,
+                prefix,
+            });
+        }
+        None
     } else {
-        // Exact IP: normalize through the same path as client IPs.
-        let normalized = normalize_ip(entry, 128)?;
+        // Exact IP: normalized through the same path AND mask as hops
+        // (upstream normalizes both sides with the same ipv6Subnet, so
+        // an exact entry must not be masked at /128 while hops are
+        // masked at /64).
+        let normalized = normalize_ip(entry, ipv6_subnet)?;
         Some(ProxyEntry::Exact(normalized))
     }
 }
@@ -773,12 +825,18 @@ mod tests {
             ..RateLimitConfig::default()
         };
         assert_eq!(resolve_rule(&config, "/exact/path"), None, "false disables");
+        // With upstream's separator semantics, '*' does not cross '/',
+        // so a multi-segment value needs '**'.
         assert_eq!(
-            resolve_rule(&config, "/api/anything/deep"),
+            resolve_rule(&config, "/api/one"),
             Some(RateLimitRule {
                 window_secs: 5,
                 max: 7
             })
+        );
+        assert_eq!(
+            resolve_rule(&config, "/api/anything/deep"),
+            Some(config.effective_default())
         );
         assert_eq!(
             resolve_rule(&config, "/other"),

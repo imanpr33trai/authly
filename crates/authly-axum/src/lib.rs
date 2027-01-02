@@ -38,16 +38,17 @@
 //!   `z.coerce.boolean()`: any non-empty value of any `disableRefresh`
 //!   occurrence is `true` (including the literal `"false"` and `"0"`).
 //!
-//! # Explicitly deferred (documented, not silently changed)
+//! # Guards (Phase 7)
 //!
-//! - **Origin checking** (`originCheckMiddleware`): upstream validates
-//!   `Origin`/`Referer` against `trustedOrigins` for cookie-carrying
-//!   non-GET requests and answers 403 `MISSING_OR_NULL_ORIGIN` /
-//!   `INVALID_ORIGIN`. Implementing it faithfully needs trusted-origin
-//!   configuration threading through the neutral layer, so it is a
-//!   separate later phase — the adapter does NOT add it silently.
-//! - **Rate limiting** (upstream: production-default, 429 +
-//!   `X-Retry-After`).
+//! The router-level guards live in the neutral layer
+//! (`AuthEndpoints::with_guards` + `authly_api::origin` /
+//! `authly_api::rate_limit`); this adapter only feeds them the raw
+//! `Origin`, `Referer`, and `x-forwarded-for` header values (duplicate
+//! lines joined with `", "`, Node `Headers.get()` parity). See
+//! `docs/SECURITY.md` for the guard contracts.
+//!
+//! # Still deferred (documented, not silently changed)
+//!
 //! - **`allowedMediaTypes` / 415 handling** (no implemented endpoint
 //!   consumes a typed body).
 //! - **Upstream's non-standard `statusText`** (the status enum name as
@@ -154,13 +155,17 @@ where
     let full_path = request.uri().path().to_owned();
     let query = request.uri().query().map(str::to_owned);
     let cookie_header = join_cookie_headers(request.headers().get_all(COOKIE).iter());
-    let origin_header = first_header(request.headers().get(ORIGIN));
-    let referer_header = first_header(request.headers().get(REFERER));
+    // Node's Headers.get() JOINS duplicate header lines with ", ";
+    // reproduce that for the guard inputs so chain semantics match
+    // upstream exactly.
+    let origin_header = join_duplicate_headers(request.headers().get_all(ORIGIN));
+    let referer_header = join_duplicate_headers(request.headers().get_all(REFERER));
     // The neutral layer owns the IP trust policy; the adapter supplies
-    // the raw header value of the DEFAULT IP header only. Deployments
+    // the raw header value of the DEFAULT IP header only (upstream's
+    // default `ipAddressHeaders` is ["x-forwarded-for"]). Deployments
     // needing a different header list should extract it themselves and
     // configure IpConfig accordingly.
-    let forwarded_for_header = first_header(request.headers().get("x-forwarded-for"));
+    let forwarded_for_header = join_duplicate_headers(request.headers().get_all("x-forwarded-for"));
     let body = match to_bytes(request.into_body(), MAX_BODY_BYTES).await {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         // A failed or over-limit body read is treated as empty; the
@@ -200,9 +205,20 @@ where
     }
 }
 
-/// The first header value as UTF-8, when present and valid.
-fn first_header(value: Option<&HeaderValue>) -> Option<String> {
-    value.and_then(|v| v.to_str().ok()).map(str::to_owned)
+/// Joins all values of a (possibly repeated) header with `", "` after
+/// UTF-8 validation — Node `Headers.get()` parity for duplicates.
+fn join_duplicate_headers(values: axum::http::header::GetAll<HeaderValue>) -> Option<String> {
+    let mut joined: Option<String> = None;
+    for value in values {
+        let Ok(value) = value.to_str() else {
+            continue;
+        };
+        joined = Some(match joined {
+            Some(existing) => format!("{existing}, {value}"),
+            None => value.to_owned(),
+        });
+    }
+    joined
 }
 
 /// Joins all `Cookie` header values with `"; "` (Node parser parity).

@@ -654,11 +654,23 @@ components (`authly-api` `origin` and `rate_limit` modules), enabled via
   must present a trusted `Origin` (or `Referer` fallback) — 403
   `MISSING_OR_NULL_ORIGIN` or `INVALID_ORIGIN` otherwise. The
   deployment origin (base URL) is always trusted; additional patterns
-  support wildcards with upstream's exact semantics, and an IPv4-range
-  guard prevents digit-wildcard patterns from matching non-IP hosts.
-  Forwarded headers are never trusted implicitly: client-IP extraction
-  only reads the configured IP headers and walks trusted-proxy CIDR
-  chains right-to-left, failing closed on malformed hops.
+  support wildcards with upstream's exact separator semantics (`*`/`?`
+  do not cross `/`), and the IPv4-range guard — applied to the
+  pattern's AUTHORITY with ports stripped — prevents digit-wildcard
+  patterns from matching non-IP hosts for host-only AND
+  scheme-prefixed patterns. Forwarded headers are never trusted
+  implicitly: client-IP extraction reads the default
+  `x-forwarded-for` header and walks trusted-proxy CIDR chains
+  right-to-left, failing closed on malformed hops.
+- **Registered fail-closed divergences (origin checking)**: upstream's
+  Fetch-Metadata inference (`Origin: null` + `Sec-Fetch-Site:
+  same-origin` → infer the origin) is not ported (such requests answer
+  403 `MISSING_OR_NULL_ORIGIN`); the deprecated `skipOriginCheck` path
+  ARRAY form is not implemented (only the boolean disable flags); the
+  `formCsrfMiddleware` cross-site-navigation block is not ported;
+  upstream's deprecation shims for old option names are not ported.
+  `IpConfig.ip_address_headers` is currently a documentation-only knob:
+  the adapter supplies only the default `x-forwarded-for` value.
 - **Rate limiting**: per-`ip|path` sliding windows with the upstream
   special rules (auth paths 10s/3, recovery paths 60s/3), the 429
   contract with `X-Retry-After`, and FAIL-CLOSED behavior everywhere:

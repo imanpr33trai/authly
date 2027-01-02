@@ -529,6 +529,20 @@ backend scope insertion-order eviction; serialized per instance; cross-instance
 100k-entry cap multi-instance deployments amplification; multi-instance MUST supply a shared requires a shared backend backend (RateLimitStorage
 contract is injectable)
 
+COMPAT-013a Wildcard separator vendored wildcard-match `*`/`?` do not cross Positive: stricter Closed, `implemented` (Phase 7)
+semantics default separator=true `/` or `\\`; `**` crosses (over-limiting/over-
+(`*` compiles to as segments; required rejection) ported deliberately,
+[^/\\]) separators match 1+; pinned by tests against
+trailing separators the executed upstream
+optional transform
+
+COMPAT-014 Fetch-Metadata and `Origin: null` + Not ported: such requests Positive: fail- Closed, `provisional` (Phase 7)
+related origin-check Sec-Fetch-Site: answer 403 instead of closing (missing review before
+compat shims same-origin inference, inferring the origin; inferring needs porting formCsrf cross-site the base-URL request context request-context plumbing)
+navigation block, into the neutral layer)
+skipOriginCheck array
+form, deprecation shims
+
 COMPAT-013 special-rule path bare startsWith over ported as-is (parity; Positive: over- Closed, `implemented` (Phase 7)
 matching prefixes matching (e.g. /sign-in-evil over-limiting is harmless) limiting only ported deliberately)
 is ALSO limited at 10s/3)

@@ -28,69 +28,140 @@
 
 use crate::error::{ApiError, StatusCode};
 
-/// A pattern may contain `*` (any run of characters) and `?` (any
-/// single character), matched case-sensitively and anchored, mirroring
-/// upstream's vendored wildcard-match (no separator option: `*` also
-/// matches dots).
+/// A pattern may contain `*` (any run of characters EXCEPT `/` and
+/// `\\`), `?` (one such character), and `**` as a whole path segment
+/// (crosses separators), matched case-sensitively and anchored — the
+/// port of upstream's vendored wildcard-match with its default
+/// `separator = true` (`transform`, wildcard.ts:44-141).
+///
+/// Segment semantics ported from the JS: a required separator between
+/// segments matches ONE OR MORE `/` or `\\` (`foo/bar` matches
+/// `foo//bar` but not `foobar`); trailing separators after the last
+/// segment are optional; an empty non-first pattern segment is
+/// skipped (`foo/bar/` requires a trailing separator).
 #[must_use]
 pub fn wildcard_match(pattern: &str, value: &str) -> bool {
-    let mut regex = String::with_capacity(pattern.len() + 8);
-    regex.push('^');
-    for ch in pattern.chars() {
-        match ch {
-            '*' => regex.push_str(".*"),
-            '?' => regex.push('.'),
-            c => {
-                let escaped = regex_escape(c);
-                regex.push_str(&escaped);
+    let segments: Vec<&str> = pattern.split('/').collect();
+    let value = value.as_bytes();
+    wildcard_segments(&segments, 0, value, 0)
+}
+
+fn is_separator(b: u8) -> bool {
+    b == b'/' || b == b'\\'
+}
+
+/// Matches pattern segments against `value` from position `pos`.
+fn wildcard_segments(segments: &[&str], index: usize, value: &[u8], pos: usize) -> bool {
+    // Skip empty non-first segments (JS `if (!segment && s > 0) continue`).
+    let mut index = index;
+    while index < segments.len() && index > 0 && segments[index].is_empty() {
+        index += 1;
+    }
+    if index == segments.len() {
+        // Pattern exhausted: the value must be fully consumed, or end
+        // in trailing separators (optional trailing separator after the
+        // last segment).
+        return pos == value.len() || value[pos..].iter().all(|b| is_separator(*b));
+    }
+    let segment = segments[index];
+    if segment == "**" {
+        // `**` crosses separators; try consuming 0..=rest chars.
+        for take in pos..=value.len() {
+            if wildcard_segments(segments, index + 1, value, take) {
+                return true;
+            }
+        }
+        return false;
+    }
+    // Only the FINAL segment gets the optional trailing separator; a
+    // following empty segment (pattern ending in '/') still demands a
+    // required separator (JS: required unless nextSegment === '**').
+    let last = index + 1 == segments.len();
+    let next_is_double_star = segments.get(index + 1) == Some(&"**");
+    // Match this segment's glob, then the separator rule.
+    for (matched_end, seg_pos) in match_segment(segment.as_bytes(), value, pos) {
+        let after = if last {
+            // Optional trailing separators; the rest must be separators.
+            if value[matched_end..].iter().all(|b| is_separator(*b)) {
+                return true;
+            }
+            continue;
+        } else if next_is_double_star {
+            // No separator required before a '**' segment.
+            if wildcard_segments(segments, index + 1, value, matched_end) {
+                return true;
+            }
+            continue;
+        } else {
+            // Required separator (one or more) before the next segment.
+            let mut k = matched_end;
+            while k < value.len() && is_separator(value[k]) {
+                k += 1;
+            }
+            if k == matched_end {
+                continue;
+            }
+            k
+        };
+        if wildcard_segments(segments, index + 1, value, after) {
+            return true;
+        }
+        let _ = seg_pos;
+    }
+    false
+}
+
+/// Yields (value_end, segment_consumed_all) for every way the segment
+/// glob can match starting at `pos`. `*`/`?` never match separators.
+fn match_segment(segment: &[u8], value: &[u8], pos: usize) -> Vec<(usize, bool)> {
+    let mut results = Vec::new();
+    match_glob(segment, 0, value, pos, &mut results);
+    results
+}
+
+fn match_glob(
+    segment: &[u8],
+    seg: usize,
+    value: &[u8],
+    val: usize,
+    results: &mut Vec<(usize, bool)>,
+) {
+    if seg == segment.len() {
+        results.push((val, true));
+        return;
+    }
+    match segment[seg] {
+        b'*' => {
+            // Greedy-then-backtrack over non-separator chars.
+            let mut end = val;
+            while end < value.len() && !is_separator(value[end]) {
+                end += 1;
+            }
+            loop {
+                match_glob(segment, seg + 1, value, end, results);
+                if end == val {
+                    break;
+                }
+                end -= 1;
+            }
+        }
+        b'?' => {
+            if val < value.len() && !is_separator(value[val]) {
+                match_glob(segment, seg + 1, value, val + 1, results);
+            }
+        }
+        b'\\' => {
+            // Escaped next char.
+            if seg + 1 < segment.len() && val < value.len() && value[val] == segment[seg + 1] {
+                match_glob(segment, seg + 2, value, val + 1, results);
+            }
+        }
+        c => {
+            if val < value.len() && value[val] == c {
+                match_glob(segment, seg + 1, value, val + 1, results);
             }
         }
     }
-    regex.push('$');
-    // Upstream anchors and matches case-sensitively. A literal-only
-    // fast path avoids the regex dependency for plain patterns.
-    if !pattern.contains('*') && !pattern.contains('?') {
-        return pattern == value;
-    }
-    // Simple backtracking matcher for `*`/`?` (regex-free): sufficient
-    // for the short host/origin strings involved and free of
-    // catastrophic-repetition risk because `*` runs are merged.
-    wildcard_match_impl(pattern.as_bytes(), value.as_bytes())
-}
-
-/// Escapes a character for the record of upstream's regex translation.
-/// (Kept for documentation symmetry; the matcher above is regex-free.)
-fn regex_escape(c: char) -> String {
-    if c.is_ascii_alphanumeric() || "_-".contains(c) {
-        c.to_string()
-    } else {
-        format!("\\{c}")
-    }
-}
-
-fn wildcard_match_impl(pattern: &[u8], value: &[u8]) -> bool {
-    let (mut p, mut v) = (0usize, 0usize);
-    let (mut star_p, mut star_v) = (usize::MAX, 0usize);
-    while v < value.len() {
-        if p < pattern.len() && (pattern[p] == b'?' || pattern[p] == value[v]) {
-            p += 1;
-            v += 1;
-        } else if p < pattern.len() && pattern[p] == b'*' {
-            star_p = p;
-            star_v = v;
-            p += 1;
-        } else if star_p != usize::MAX {
-            p = star_p + 1;
-            star_v += 1;
-            v = star_v;
-        } else {
-            return false;
-        }
-    }
-    while p < pattern.len() && pattern[p] == b'*' {
-        p += 1;
-    }
-    p == pattern.len()
 }
 
 /// A parsed http/https origin: lowercase scheme and host, with the
@@ -250,12 +321,31 @@ fn is_ascii_host(host: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
 }
 
+/// The IPv4 wildcard guard applied to the pattern's authority portion
+/// (upstream `isAllowedIPv4Host` on the authority,
+/// trusted-origins.ts:163-166): a scheme-prefixed pattern like
+/// `https://192.168.*.*` must only match IPv4 URL hosts — checking the
+/// raw pattern string would skip the guard (':' and '/' break the
+/// digit/dot/wildcard test) and let `192.168.attacker.com` through.
+fn ipv4_guard_for_pattern(pattern: &str, url: &HttpOrigin) -> bool {
+    let pattern_host = match pattern.split_once("://") {
+        Some((_, rest)) => rest.split('/').next().unwrap_or(rest),
+        None => pattern,
+    };
+    let url_host = url.as_host_string();
+    is_allowed_ipv4_pattern_host(pattern_host, &url_host)
+}
+
 /// Upstream's IPv4 wildcard guard: a pattern host consisting only of
 /// digits, dots, and wildcards WITH at least one digit admits only
 /// valid IPv4 hosts (prevents `192.168.attacker.com` matching
 /// `192.168.*.*`).
 #[must_use]
 pub fn is_allowed_ipv4_pattern_host(pattern_host: &str, host: &str) -> bool {
+    // Upstream strips the port from both sides before the check
+    // (trusted-origins.ts:18,21: `.split(":")[0]`).
+    let pattern_host = pattern_host.split(':').next().unwrap_or(pattern_host);
+    let host = host.split(':').next().unwrap_or(host);
     let is_wildcard_ip = !pattern_host.is_empty()
         && pattern_host
             .bytes()
@@ -304,7 +394,7 @@ pub fn matches_origin_pattern(pattern: &str, url: &str) -> bool {
         Some(parsed) => {
             let origin = parsed.as_origin_string();
             if has_wildcard {
-                wildcard_match(pattern, &origin) && is_allowed_ipv4_pattern_host(pattern, &origin)
+                wildcard_match(pattern, &origin) && ipv4_guard_for_pattern(pattern, &parsed)
             } else {
                 pattern == origin
             }
@@ -373,20 +463,28 @@ fn parse_custom_scheme_origin(value: &str, _wildcard_pattern: bool) -> Option<Cu
 }
 
 fn normalize_dot_segments(path: &str) -> String {
+    // Upstream normalizePath (trusted-origins.ts:32-47): percent-decode,
+    // drop empty segments, resolve dot segments, and return a
+    // leading-'/' form. An EMPTY path stays empty (upstream's
+    // `path || "/"` distinction drives the trust-all-paths rule).
     if path.is_empty() {
         return String::new();
     }
-    let mut segments: Vec<&str> = Vec::new();
+    let mut segments: Vec<String> = Vec::new();
     for segment in path.split('/') {
         match segment {
-            "." | "%2e" | "%2E" => {}
-            ".." | "%2e." | ".%2e" => {
+            "" | "." | "%2e" | "%2E" => {}
+            ".." | "%2e." | ".%2e" | "..%2e" | "%2e.." => {
                 segments.pop();
             }
-            s => segments.push(s),
+            s => segments.push(s.to_owned()),
         }
     }
-    segments.join("/")
+    if segments.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/{}", segments.join("/"))
+    }
 }
 
 fn custom_scheme_matches(pattern: &CustomSchemeOrigin, url: &CustomSchemeOrigin) -> bool {
@@ -421,10 +519,13 @@ fn custom_scheme_matches(pattern: &CustomSchemeOrigin, url: &CustomSchemeOrigin)
         }
         (Some(_), None) => return false,
     }
-    // Path rules: empty pattern path trusts all paths; otherwise exact
-    // or slash-boundary child.
+    // Path rules: empty pattern path trusts all paths; a wildcard
+    // pattern matches its path with wildcard semantics; otherwise
+    // exact or slash-boundary child.
     if pattern.path.is_empty() {
         true
+    } else if pattern.path.contains('*') || pattern.path.contains('?') {
+        wildcard_match(&pattern.path, &url.path)
     } else {
         url.path == pattern.path
             || url
@@ -545,7 +646,9 @@ pub fn validate_origin(
     let Some(candidate) = candidate else {
         return OriginVerdict::MissingOrNull;
     };
-    if candidate.trim().eq_ignore_ascii_case("null") {
+    // Upstream compares the literal string exactly
+    // (origin-check.ts:271-273): no trimming, case-sensitive.
+    if candidate == "null" {
         return OriginVerdict::MissingOrNull;
     }
 
@@ -594,6 +697,28 @@ mod tests {
         // Regex metacharacters are escaped, not interpreted.
         assert!(!wildcard_match("a.c", "abc"));
         assert!(wildcard_match("a.c", "a.c"));
+        // Separator semantics (upstream default separator = true):
+        // '*' and '?' do NOT cross '/' or backslash.
+        assert!(!wildcard_match("a*", "a/b"));
+        assert!(wildcard_match("a*", "ab"));
+        assert!(
+            !wildcard_match("/api/*", "/api/x/y/z"),
+            "'*' stays in one segment"
+        );
+        assert!(
+            wildcard_match("/api/**", "/api/x/y/z"),
+            "'**' crosses segments"
+        );
+        assert!(!wildcard_match("a?", "a/"));
+        // Required separator between segments: one or more.
+        assert!(wildcard_match("foo/bar", "foo//bar"));
+        assert!(wildcard_match("foo/bar", "foo/bar"));
+        assert!(!wildcard_match("foo/bar", "foobar"));
+        // Trailing separators after the last segment are optional.
+        assert!(wildcard_match("foo/bar", "foo/bar//"));
+        // A trailing '/' in the pattern requires a trailing separator.
+        assert!(!wildcard_match("foo/bar/", "foo/bar"));
+        assert!(wildcard_match("foo/bar/", "foo/bar/"));
     }
 
     #[test]
