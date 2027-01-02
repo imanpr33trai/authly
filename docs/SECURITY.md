@@ -643,3 +643,33 @@ and tested.
 When compatibility, convenience, and security conflict, do not silently
 weaken a security control to imitate upstream behavior. Document the
 difference, explain its impact, and choose a safe design.
+
+## Origin checking and rate limiting (Phase 7)
+
+Authly ports Better Auth's two router-level guards as framework-neutral
+components (`authly-api` `origin` and `rate_limit` modules), enabled via
+`AuthEndpoints::with_guards`:
+
+- **Origin checking**: cookie-carrying non-GET/OPTIONS/HEAD requests
+  must present a trusted `Origin` (or `Referer` fallback) — 403
+  `MISSING_OR_NULL_ORIGIN` or `INVALID_ORIGIN` otherwise. The
+  deployment origin (base URL) is always trusted; additional patterns
+  support wildcards with upstream's exact semantics, and an IPv4-range
+  guard prevents digit-wildcard patterns from matching non-IP hosts.
+  Forwarded headers are never trusted implicitly: client-IP extraction
+  only reads the configured IP headers and walks trusted-proxy CIDR
+  chains right-to-left, failing closed on malformed hops.
+- **Rate limiting**: per-`ip|path` sliding windows with the upstream
+  special rules (auth paths 10s/3, recovery paths 60s/3), the 429
+  contract with `X-Retry-After`, and FAIL-CLOSED behavior everywhere:
+  storage errors answer a bare 500, a missing client IP shares the
+  `no-trusted-ip` sentinel bucket, and `disableIpTracking` is the only
+  opt-out. The in-memory backend is per-instance; multi-instance
+  deployments MUST inject a shared `RateLimitStorage` (e.g. a Redis
+  `INCR`-style fixed-TTL backend).
+- **Divergences**: IDNA and leading-zero IPv4 hosts fail closed
+  (upstream's `new URL` normalizes them); the trusted-origin list is
+  explicit configuration only (no env vars or dynamic callbacks).
+
+No permissive CORS behavior is provided or substituted for origin
+validation.

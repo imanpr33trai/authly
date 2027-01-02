@@ -116,9 +116,17 @@ Owns framework-neutral HTTP-facing contracts and dispatch (Phase 5):
   types and `AuthEndpoints::dispatch`, an exact `(method, path)` route
   match over the six session endpoints (get-session, sign-out,
   revoke-session, revoke-sessions, revoke-other-sessions,
-  list-sessions). `None` means "no route" — adapters map it to
-  upstream's bare empty-body 404. No router framework or dynamic
-  dispatch: the route table is a `match`.
+  list-sessions), sandwiched by the router-level guards
+  (`AuthEndpoints::with_guards`): the rate limiter runs BEFORE routing
+  (unknown paths are limited but never origin-checked), the origin
+  gate AFTER route matching on non-GET/OPTIONS/HEAD routes. `None`
+  means "no route" — adapters map it to upstream's bare empty-body
+  404. No router framework or dynamic dispatch: the route table is a
+  `match`.
+- `origin`: the ported origin-check algorithm and trusted-origin
+  configuration (Phase 7).
+- `rate_limit`: the ported rate limiter with an injectable atomic
+  storage contract (Phase 7).
 - `cookie`: signed-cookie format, `Set-Cookie` serialization, request
   parsing, session-cookie resolution (Phase 4).
 - `error`: the ported better-call `statusCodes` table and `{message,

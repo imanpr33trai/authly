@@ -198,14 +198,19 @@ CORE-016 Multiple active sessions Session policy `auth-core`, P1 Not started
 and related optional plugin  
 plugin behavior
 
-CORE-017 Rate limiting Rate-limit `auth-api`, P0 Not started
-configuration rate-limit  
-and storage provider  
-behavior
+CORE-017 Rate limiting Rate-limit `auth-api`, P0 Implemented
+configuration rate-limit  (`rate_limit` module: sliding
+and storage provider  windows, special rules, injectable
+behavior   atomic storage, 429 contract;
+distributed backends pending)
 
-CORE-018 Trusted origins/CSRF Origin checks, `auth-api`, P0 Not started
-protections cookies, CSRF adapters  
-behavior
+CORE-018 Trusted origins/CSRF Origin checks, `auth-api`, P0 Implemented
+protections cookies, CSRF adapters  (`origin` module: pattern
+behavior   matching with wildcards + IPv4
+   guard, trusted list, 403 bodies;
+   IDNA/leading-zero IPv4 fail
+   closed; env/dynamic origins
+   unimplemented)
 
 CORE-019 Error codes and response Endpoint errors `auth-api` P0 Not started
 contracts and tests

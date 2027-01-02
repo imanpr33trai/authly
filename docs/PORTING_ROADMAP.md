@@ -224,7 +224,7 @@ reference [FEATURE_MAPPING.md](FEATURE_MAPPING.md).
 | CORE-008 | Current session retrieval | `api/routes/session.ts` `getSession` | `authly-core` + `authly-api` | session validation, refresh policy | medium | null-on-invalid, refresh throttle, cache-control, needsRefresh | `implemented` (endpoint dispatch; cookie-cache paths pending) | Phase 5 |
 | CORE-001 | Auth instance construction/config | `auth/`, `context/create-context.ts` | `authly` facade | most core services | low | config defaults, builder | `not_started` | Phase 3+ |
 | — | Application services layer (use cases over repos) | internal adapters | `authly-core` | Phase 1 services | medium | per service | `in_progress` (SessionService done; credential services in Phase 2/3) | Phase 1+ |
-| — | HTTP API contracts + dispatch | `api/`, better-call | `authly-api` | services, cookie handling | high | route registry, error mapping | `partially compatible` (registry + dispatch + six session endpoints; cookie-cache, origin check, rate limiting, adapters pending) | Phase 4/5 |
+| — | HTTP API contracts + dispatch | `api/`, better-call | `authly-api` | services, cookie handling | high | route registry, error mapping | `partially compatible` (registry + dispatch + six session endpoints + guards; cookie-cache and remaining endpoints pending) | Phase 4/5/7 |
 | — | Framework adapter (Axum first) | `integrations/`, node adapter | `authly-axum` | `authly-api` | medium | request/response translation | `implemented` (fallback mounting, upstream base-path strip + bare-404 mapping, multi-Set-Cookie append, Node-parity cookie joining, method-case normalization, query coercion; origin check + rate limiting deferred) | Phase 6 |
 | CORE-012 | Email verification | `api/routes/email-verification.ts` | `authly-core`/`db` | token model (HMAC secret-derived), mail hooks | high | token sign/verify, expiry, replay | `not_started` | Phase 5+ |
 | CORE-013 | Password reset | reset routes | `authly-core`/`db` | token lifecycle, session invalidation | high | single-use tokens, invalidation | `not_started` | Phase 5+ |
@@ -318,6 +318,32 @@ Record blocked/deferred rationale in section 4.
 
 ## 8. Phase log
 
+- **Phase 7 — Origin checking & rate limiting (implemented, awaiting
+  review).** Delivered: the two router-level security guards as
+  framework-neutral `authly-api` components with upstream-verified
+  contracts. `origin`: the `matchesOriginPattern` algorithm (WHATWG
+  origin normalization vs raw patterns, wildcard `*`/`?`, host-only
+  wildcards vs `URL.host`, IPv4-range guard, custom-scheme string
+  parser with path traversal normalization), trustedOrigins resolution
+  (base origin always trusted), and the `validateOrigin` flow (method
+  exemptions, cookie gating, Origin→Referer fallback, disable flags,
+  403 `MISSING_OR_NULL_ORIGIN`/`INVALID_ORIGIN`). `rate_limit`: the
+  atomic injectable `RateLimitStorage` contract, the memory backend
+  (sliding-from-last-allowed windows, blocked requests never extend
+  the window, `>=` reset boundary, ceil retry-after, per-entry
+  pruning, 100k cap with insertion-order eviction), the 429 contract
+  (non-standard `X-Retry-After`), the hardcoded special rules (10s/3
+  auth paths, 60s/3 recovery paths, bare-startsWith parity), custom
+  rules (exact/wildcard, disable), `ip|path` keys, and client-IP
+  extraction (trusted-proxy CIDR chains walked right-to-left,
+  fail-closed malformed hops, IPv4-mapped unwrap, IPv6 /64 masking,
+  dev fallback, production no-IP sentinel bucket). Dispatch wiring
+  with upstream ordering (limiter pre-routing, origin post-match, 429
+  before 403, storage failures fail closed); `AuthEndpoints::with_guards`
+  opts in. 37 new tests (242 total). Registered COMPAT-010..013.
+  Deferred: env/dynamic trusted-origin sources, callbackURL body
+  validation (no implemented endpoint uses those fields yet),
+  distributed rate-limit backends.
 - **Phase 6 — Axum HTTP adapter (implemented, awaiting review).**
   Delivered: the `authly-axum` crate — a pure translation layer over
   the neutral dispatcher, with upstream-verified HTTP behavior
