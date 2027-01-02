@@ -49,6 +49,8 @@
 //!   router-level concerns deferred to the adapter phase; the neutral
 //!   dispatch layer does not enforce them.
 
+use std::sync::Arc;
+
 use authly_core::{
     AuthlyError, Clock, Session, SessionConfig, SessionId, SessionRepository, SessionService, User,
     UserRepository,
@@ -59,8 +61,13 @@ use crate::cookie::{
     self, CookieOptions, SameSite, SessionCookieConfig, SignedCookieValue, parse_cookie_header,
     serialize_signed_cookie, session_cookie_options, verify_signed_cookie,
 };
-use crate::error::StatusCode;
+use crate::error::{ApiError, StatusCode};
 use crate::iso::iso8601;
+use crate::origin::{OriginConfig, OriginVerdict, validate_origin};
+use crate::rate_limit::{
+    IpConfig, RateLimitConfig, RateLimitStorage, client_ip_or_sentinel, get_client_ip,
+    normalize_pathname, rate_limit_response,
+};
 
 /// A framework-neutral endpoint request.
 ///
@@ -85,6 +92,14 @@ pub struct EndpointRequest<'a> {
     /// `true` (including `"false"` and `"0"`); only an absent or empty
     /// value is `false`. Adapters pre-parse the query string.
     pub query_disable_refresh: bool,
+    /// Raw `Origin` header value, when present (guards).
+    pub origin_header: Option<&'a str>,
+    /// Raw `Referer` header value, when present (guards).
+    pub referer_header: Option<&'a str>,
+    /// Raw client-IP header value (upstream default:
+    /// `x-forwarded-for`), when present (guards). The neutral layer
+    /// owns extraction/trust policy via [`crate::rate_limit::IpConfig`].
+    pub forwarded_for_header: Option<&'a str>,
 }
 
 impl<'a> EndpointRequest<'a> {
@@ -97,7 +112,32 @@ impl<'a> EndpointRequest<'a> {
             cookie_header: None,
             body: None,
             query_disable_refresh: false,
+            origin_header: None,
+            referer_header: None,
+            forwarded_for_header: None,
         }
+    }
+
+    /// Attaches the raw `Origin` header value.
+    #[must_use]
+    pub const fn with_origin_header(mut self, origin: &'a str) -> Self {
+        self.origin_header = Some(origin);
+        self
+    }
+
+    /// Attaches the raw `Referer` header value.
+    #[must_use]
+    pub const fn with_referer_header(mut self, referer: &'a str) -> Self {
+        self.referer_header = Some(referer);
+        self
+    }
+
+    /// Attaches the raw client-IP header value (upstream default
+    /// `x-forwarded-for`).
+    #[must_use]
+    pub const fn with_forwarded_for_header(mut self, forwarded_for: &'a str) -> Self {
+        self.forwarded_for_header = Some(forwarded_for);
+        self
     }
 
     /// Attaches a raw `Cookie` header value.
@@ -186,6 +226,19 @@ impl EndpointResponse {
     }
 }
 
+/// The registered routes, resolved from `(method, path)` so the
+/// origin gate can run between matching and execution (upstream runs
+/// router middleware after `findRoute` and before the handler).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndpointRoute {
+    GetSession,
+    SignOut,
+    RevokeSession,
+    RevokeSessions,
+    RevokeOtherSessions,
+    ListSessions,
+}
+
 /// Builds the wire body for `{message, code}` error JSON.
 fn error_body(message: &str, code: &str) -> String {
     json!({ "message": message, "code": code }).to_string()
@@ -205,6 +258,39 @@ pub struct AuthEndpoints<U: UserRepository, R: SessionRepository, C: Clock> {
     /// `session.deferSessionRefresh` (default `false`): when enabled,
     /// GET is read-only and POST performs the refresh.
     defer_session_refresh: bool,
+    /// Router-level guards (origin check + rate limiting) when
+    /// configured via [`Self::with_guards`].
+    guards: Option<EndpointGuards>,
+}
+
+/// Router-level guards, mirroring upstream's `onRequest` rate limiter
+/// and the router-middleware origin check. Off by default (`new`);
+/// opt in with `with_guards`.
+#[derive(Clone)]
+pub struct EndpointGuards {
+    /// Origin-check configuration (upstream `originCheckMiddleware` +
+    /// `trustedOrigins`).
+    pub origin: OriginConfig,
+    /// Rate-limit configuration (upstream `rateLimit` options).
+    pub rate_limit: RateLimitConfig,
+    /// Client-IP extraction configuration (upstream
+    /// `advanced.ipAddress`).
+    pub ip: IpConfig,
+    /// The atomic rate-limit storage backend. The in-memory backend is
+    /// per-instance and mutex-serialized; multi-instance deployments
+    /// must share a distributed implementation.
+    pub rate_limit_storage: Arc<dyn RateLimitStorage>,
+}
+
+impl std::fmt::Debug for EndpointGuards {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never debug-print storage internals or origin lists.
+        f.debug_struct("EndpointGuards")
+            .field("origin", &"<config>")
+            .field("rate_limit", &self.rate_limit)
+            .field("ip", &"<config>")
+            .finish_non_exhaustive()
+    }
 }
 
 impl<U: UserRepository, R: SessionRepository, C: Clock> AuthEndpoints<U, R, C> {
@@ -226,6 +312,37 @@ impl<U: UserRepository, R: SessionRepository, C: Clock> AuthEndpoints<U, R, C> {
             secret,
             session_config,
             defer_session_refresh,
+            guards: None,
+        }
+    }
+
+    /// Creates the endpoint set WITH the router-level guards enabled
+    /// (origin checking and rate limiting).
+    ///
+    /// # Security
+    ///
+    /// [`Self::new`] leaves the guards off for backward compatibility
+    /// with the Phase 5/6 API surface; production deployments should
+    /// prefer this constructor (upstream runs both guards by default
+    /// in production).
+    #[must_use]
+    pub fn with_guards(
+        users: U,
+        sessions: SessionService<R, C>,
+        cookie_config: SessionCookieConfig,
+        secret: String,
+        session_config: SessionConfig,
+        defer_session_refresh: bool,
+        guards: EndpointGuards,
+    ) -> Self {
+        Self {
+            users,
+            sessions,
+            cookie_config,
+            secret,
+            session_config,
+            defer_session_refresh,
+            guards: Some(guards),
         }
     }
 
@@ -234,15 +351,129 @@ impl<U: UserRepository, R: SessionRepository, C: Clock> AuthEndpoints<U, R, C> {
     /// Returns `None` when no route matches (method or path unknown) —
     /// adapters map that to upstream's bare, empty-body 404.
     pub async fn dispatch(&self, req: &EndpointRequest<'_>) -> Option<EndpointResponse> {
+        // Upstream stage 1 (onRequest, BEFORE routing): the rate
+        // limiter counts unknown paths too; a 429 short-circuits
+        // everything.
+        if let Some(response) = self.rate_limit_gate(req).await {
+            return Some(response);
+        }
+
+        // Upstream stage 2: route matching (unknown paths/methods
+        // answer the bare 404 and were already rate-limited but are
+        // NOT origin-checked). Resolution only — the handler runs in
+        // stage 4 so the origin gate can intercept first.
+        let route = self.resolve_route(req)?;
+
+        // Upstream stage 3 (router middleware, AFTER matching, BEFORE
+        // the handler): origin check on non-GET/OPTIONS/HEAD routes.
+        if let Some(blocked) = self.origin_gate(req) {
+            return Some(blocked);
+        }
+
+        // Upstream stage 4: the endpoint handler.
+        Some(self.execute_route(route, req).await)
+    }
+
+    /// The routing `match` (resolution only; upstream's
+    /// `findRoute`).
+    fn resolve_route(&self, req: &EndpointRequest<'_>) -> Option<EndpointRoute> {
         match (req.method, req.path) {
-            ("GET" | "POST", "/get-session") => Some(self.get_session(req).await),
-            ("POST", "/sign-out") => Some(self.sign_out(req).await),
-            ("POST", "/revoke-session") => Some(self.revoke_session(req).await),
-            ("POST", "/revoke-sessions") => Some(self.revoke_sessions(req).await),
-            ("POST", "/revoke-other-sessions") => Some(self.revoke_other_sessions(req).await),
-            ("GET", "/list-sessions") => Some(self.list_sessions(req).await),
+            ("GET" | "POST", "/get-session") => Some(EndpointRoute::GetSession),
+            ("POST", "/sign-out") => Some(EndpointRoute::SignOut),
+            ("POST", "/revoke-session") => Some(EndpointRoute::RevokeSession),
+            ("POST", "/revoke-sessions") => Some(EndpointRoute::RevokeSessions),
+            ("POST", "/revoke-other-sessions") => Some(EndpointRoute::RevokeOtherSessions),
+            ("GET", "/list-sessions") => Some(EndpointRoute::ListSessions),
             _ => None,
         }
+    }
+
+    /// Runs the resolved endpoint handler (the origin gate always runs
+    /// before this — upstream's middleware ordering).
+    async fn execute_route(
+        &self,
+        route: EndpointRoute,
+        req: &EndpointRequest<'_>,
+    ) -> EndpointResponse {
+        match route {
+            EndpointRoute::GetSession => self.get_session(req).await,
+            EndpointRoute::SignOut => self.sign_out(req).await,
+            EndpointRoute::RevokeSession => self.revoke_session(req).await,
+            EndpointRoute::RevokeSessions => self.revoke_sessions(req).await,
+            EndpointRoute::RevokeOtherSessions => self.revoke_other_sessions(req).await,
+            EndpointRoute::ListSessions => self.list_sessions(req).await,
+        }
+    }
+
+    /// The rate-limit gate (upstream `onRequestRateLimit`): resolves
+    /// the client IP with the configured trust policy, keys on
+    /// `ip|normalized-path`, and answers the upstream 429 contract on
+    /// a block. Storage errors FAIL CLOSED (bare 500, empty body).
+    async fn rate_limit_gate(&self, req: &EndpointRequest<'_>) -> Option<EndpointResponse> {
+        let Some(guards) = &self.guards else {
+            return None;
+        };
+        if !guards.rate_limit.enabled {
+            return None;
+        }
+        let ip = get_client_ip(&guards.ip, |name| {
+            if name == "x-forwarded-for" {
+                req.forwarded_for_header.map(std::borrow::Cow::Borrowed)
+            } else {
+                None
+            }
+        });
+        let Some(ip_key) = client_ip_or_sentinel(&guards.ip, ip) else {
+            // disableIpTracking with no IP: no rate limiting.
+            return None;
+        };
+        // The neutral layer receives the base-relative path, so the
+        // key's path component needs only the trailing-slash
+        // normalization (the adapter already stripped the base path;
+        // upstream's normalizePathname applies it to the full URL).
+        let path = normalize_pathname(req.path, None);
+        let key = crate::rate_limit::create_rate_limit_key(&ip_key, &path);
+        let rule = crate::rate_limit::resolve_rule(&guards.rate_limit, &path)?;
+        match guards.rate_limit_storage.consume(&key, rule).await {
+            Ok(consume) if consume.allowed => None,
+            Ok(consume) => {
+                let retry_after = consume.retry_after.unwrap_or(rule.window_secs);
+                Some(rate_limit_response(retry_after))
+            }
+            // Fail closed: a broken backend is a bare 500, never
+            // fail-open.
+            Err(_) => Some(EndpointResponse {
+                status: StatusCode::InternalServerError,
+                body: None,
+                headers: vec![],
+            }),
+        }
+    }
+
+    /// The origin gate (upstream `originCheckMiddleware`): runs only
+    /// for matched non-GET/OPTIONS/HEAD routes; validates only when
+    /// the request carries a cookie header.
+    fn origin_gate(&self, req: &EndpointRequest<'_>) -> Option<EndpointResponse> {
+        if req.method.eq_ignore_ascii_case("GET")
+            || req.method.eq_ignore_ascii_case("OPTIONS")
+            || req.method.eq_ignore_ascii_case("HEAD")
+        {
+            return None;
+        }
+        let Some(guards) = &self.guards else {
+            return None;
+        };
+        let verdict = validate_origin(
+            &guards.origin,
+            req.origin_header,
+            req.referer_header,
+            req.cookie_header.is_some(),
+        );
+        if matches!(verdict, OriginVerdict::Trusted) {
+            return None;
+        }
+        let error = verdict.error_response()?;
+        Some(api_error_to_response(&error))
     }
 
     /// Reads the verified raw session token from the request's signed
@@ -626,6 +857,15 @@ impl<U: UserRepository, R: SessionRepository, C: Clock> AuthEndpoints<U, R, C> {
             ..CookieOptions::default()
         };
         cookie::serialize_cookie(name, "", &options).unwrap_or_default()
+    }
+}
+
+/// Converts a public [`ApiError`] into its wire response shape.
+fn api_error_to_response(error: &ApiError) -> EndpointResponse {
+    EndpointResponse {
+        status: error.status,
+        body: Some(error.wire_body_json()),
+        headers: vec![("content-type".to_owned(), "application/json".to_owned())],
     }
 }
 

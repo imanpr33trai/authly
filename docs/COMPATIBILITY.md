@@ -509,6 +509,44 @@ better-call to-response.mjs:127- adapter also discards it and
 the code; clients must not rely
 on reason phrases.
 
+COMPAT-010 WHATWG URL URL.origin applies Non-ASCII hosts and Positive and Closed, `implemented` (Phase 7)
+origin normalization IDNA/punycode + leading-zero IPv4 fail closed (untrusted) (fail-closed; never
+in origin matching leading-zero IPv4 fail closed rather than permissive)
+normalizing (verified: new normalizing as upstream URL("010.1.1.1").host does; hosts
+URL semantics; === "10.1.1.1"). would be rejected by
+uppercase-host patterns upstream's zod ipv4 on the
+are dead patterns (URL IPv4 path too)
+side is always lowercase)
+
+COMPAT-011 trustedOrigins env BETTER_AUTH_TRUSTED_ORIGINS Not implemented; the Positive: fewer Closed, `provisional` (Phase 7)
+sources and dynamic (comma-split, NO trim) trusted list is explicit silent-trust (env; function form is a
+(function) and function forms are configuration only; configurations paths follow config not env, reviewed
+trustedOrigins available upstream nothing is loaded before follow-up)
+from env or callbacks from the environment
+
+COMPAT-012 rate-limit memory A process-global Map with Per-instance state mutex- Positive: no Closed, `provisional` (Phase 7)
+backend scope insertion-order eviction; serialized per instance; cross-instance
+100k-entry cap multi-instance deployments amplification; multi-instance MUST supply a shared requires a shared backend backend (RateLimitStorage
+contract is injectable)
+
+COMPAT-013a Wildcard separator vendored wildcard-match `*`/`?` do not cross Positive: stricter Closed, `implemented` (Phase 7)
+semantics default separator=true `/` or `\\`; `**` crosses (over-limiting/over-
+(`*` compiles to as segments; required rejection) ported deliberately,
+[^/\\]) separators match 1+; pinned by tests against
+trailing separators the executed upstream
+optional transform
+
+COMPAT-014 Fetch-Metadata and `Origin: null` + Not ported: such requests Positive: fail- Closed, `provisional` (Phase 7)
+related origin-check Sec-Fetch-Site: answer 403 instead of closing (missing review before
+compat shims same-origin inference, inferring the origin; inferring needs porting formCsrf cross-site the base-URL request context request-context plumbing)
+navigation block, into the neutral layer)
+skipOriginCheck array
+form, deprecation shims
+
+COMPAT-013 special-rule path bare startsWith over ported as-is (parity; Positive: over- Closed, `implemented` (Phase 7)
+matching prefixes matching (e.g. /sign-in-evil over-limiting is harmless) limiting only ported deliberately)
+is ALSO limited at 10s/3)
+
 -----------------------------------------------------------------------
 
 The example-only row was removed once real entries replaced it.
